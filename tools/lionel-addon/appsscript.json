@@ -1,0 +1,32 @@
+{
+  "timeZone": "Asia/Jerusalem",
+  "exceptionLogging": "STACKDRIVER",
+  "runtimeVersion": "V8",
+  "oauthScopes": [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/script.external_request",
+    "https://www.googleapis.com/auth/gmail.addons.execute",
+    "https://www.googleapis.com/auth/gmail.addons.current.message.metadata",
+    "https://www.googleapis.com/auth/calendar.addons.execute",
+    "https://www.googleapis.com/auth/calendar.addons.current.event.read",
+    "https://www.googleapis.com/auth/calendar.readonly"
+  ],
+  "urlFetchWhitelist": ["https://lionel.example.com/"],
+  "addOns": {
+    "common": {
+      "name": "ליונל",
+      "logoUrl": "https://lionel.example.com/lionel/icon-192.png",
+      "layoutProperties": { "primaryColor": "#3f0d45", "secondaryColor": "#ed1e79" },
+      "homepageTrigger": { "runFunction": "onHome", "enabled": true },
+      "universalActions": [{ "label": "פתיחת ליונל", "openLink": "https://lionel.example.com/lionel" }]
+    },
+    "gmail": {
+      "contextualTriggers": [{ "unconditional": {}, "onTriggerFunction": "onGmailMessage" }]
+    },
+    "calendar": {
+      "eventOpenTrigger": { "runFunction": "onCalendarEvent" },
+      "currentEventAccess": "READ"
+    }
+  }
+}
