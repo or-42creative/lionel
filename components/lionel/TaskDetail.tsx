@@ -6,10 +6,11 @@ import { addDays } from "@/lib/lionel/dates";
 import { useStore } from "./store";
 import { dateTimeLabel, dayLabel, todayStr } from "@/lib/lionel/format";
 import { IX, ITrash, IBell, IEye, ICopy, IArchive, IRestore } from "./icons";
-import { isSnoozed } from "@/lib/lionel/views";
+import { isSnoozed, wontLabel } from "@/lib/lionel/views";
 import { OPT, OPT_ON } from "./ui";
 import { FollowUpDialog } from "./FollowUpDialog";
-import { HandlerPicker, TaskSource } from "./TaskSource";
+import { EnteredBy, HandlersPicker, TaskSource } from "./TaskSource";
+import { TaskLog } from "./TaskLog";
 import { SnoozePicker } from "./SnoozePicker";
 import { parseQuickAdd } from "@/lib/lionel/quickadd";
 import { listName } from "@/lib/lionel/emoji";
@@ -18,17 +19,15 @@ const DAY_SHORT = ["א", "ב", "ג", "ד", "ה", "ו", "ש"];
 
 
 export function TaskDetail({ taskId, onClose, onOpen }: { taskId: string; onClose: () => void; onOpen?: (id: string) => void }) {
-  const { data, updateTask, deleteTask, completeTask, uncompleteTask, duplicateTask, archiveTask } = useStore();
+  const { data, updateTask, deleteTask, completeTask, wontTask, uncompleteTask, duplicateTask, archiveTask } = useStore();
   const task = data?.tasks.find((t) => t.id === taskId);
   const [title, setTitle] = useState(task?.title ?? "");
-  const [notes, setNotes] = useState(task?.notes ?? "");
   const [snoozeEdit, setSnoozeEdit] = useState(false);
   const [followOpen, setFollowOpen] = useState(false);
   const [nextStep, setNextStep] = useState(false);
 
   useEffect(() => {
     setTitle(task?.title ?? "");
-    setNotes(task?.notes ?? "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId]);
 
@@ -50,18 +49,24 @@ export function TaskDetail({ taskId, onClose, onOpen }: { taskId: string; onClos
     <div className="fixed inset-0 z-40 flex justify-end bg-black/20">
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="anim-pop mt-auto flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl bg-surface shadow-2xl md:mt-0 md:h-full md:max-h-none md:w-[420px] md:rounded-none"
+        className="anim-pop mt-auto flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl bg-surface-solid shadow-2xl md:mt-0 md:h-full md:max-h-none md:w-[420px] md:rounded-none"
       >
         <div className="flex items-center gap-2 border-b border-line px-4 py-3">
           <button
-            className={task.done_at ? "btn-ghost text-emerald-600" : "btn-ghost"}
+            className={task.wont ? "btn-ghost text-fg-muted" : task.done_at ? "btn-ghost text-emerald-600" : "btn-ghost"}
+            title={task.done_at ? "לחיצה מחזירה את המשימה" : undefined}
             onClick={() => (task.done_at ? uncompleteTask(task) : completeTask(task))}
           >
-            {task.done_at ? "בוצע ✓" : "סימון כבוצע"}
+            {task.wont ? "לא קרתה ✕" : task.done_at ? "בוצע ✓" : "סימון כבוצע"}
           </button>
           {!task.done_at && (
             <button className="btn-ghost text-[13px] text-emerald-700" onClick={() => setNextStep(true)} title="מסמנים כבוצע ופותחים מיד את הצעד הבא">
               + המשך
+            </button>
+          )}
+          {!task.done_at && !isShopping && (
+            <button className="btn-ghost text-[13px] text-fg-muted" onClick={() => (void wontTask(task), onClose())} title="נסגרת בלי להיספר כבוצעה. משימה חוזרת תחזור בפעם הבאה">
+              {wontLabel(task)}
             </button>
           )}
           <div className="flex-1" />
@@ -94,6 +99,8 @@ export function TaskDetail({ taskId, onClose, onOpen }: { taskId: string; onClos
             placeholder="כותרת"
           />
 
+          <EnteredBy task={task} />
+          {!isShopping && <TaskLog key={`log-${task.id}`} task={task} onOpen={onOpen} />}
           {!isShopping && <Subtasks task={task} onOpen={onOpen} />}
 
           <div>
@@ -342,7 +349,7 @@ export function TaskDetail({ taskId, onClose, onOpen }: { taskId: string; onClos
             </>
           )}
 
-          {!isShopping && <HandlerPicker task={task} />}
+          {!isShopping && <HandlersPicker task={task} />}
 
           {list && list.members.length > 1 && (
             <div>
@@ -358,18 +365,8 @@ export function TaskDetail({ taskId, onClose, onOpen }: { taskId: string; onClos
             </div>
           )}
 
-          <div>
-            <label className="label">הערות</label>
-            <textarea
-              className="field min-h-24"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              onBlur={() => notes !== (task.notes ?? "") && set({ notes: notes || null })}
-              placeholder="פרטים, קישורים..."
-            />
-          </div>
-
-          <TaskSource key={task.id} task={task} />
+          <TaskSource key={`src-${task.id}`} task={task} />
+          {isShopping && <TaskLog key={`log-${task.id}`} task={task} onOpen={onOpen} />}
         </div>
       </aside>
       {nextStep && <FollowUpDialog task={task} onClose={() => (setNextStep(false), onClose())} />}
@@ -403,7 +400,7 @@ function Subtasks({ task, onOpen }: { task: LionelTask; onOpen?: (id: string) =>
   return (
     <div>
       <label className="label">
-        תתי משימות{subs.length ? ` (${subs.filter((x) => x.done_at).length}/${subs.length})` : ""}
+        תתי משימות{subs.length ? ` (${subs.filter((x) => x.done_at && !x.wont).length}/${subs.filter((x) => !x.wont).length})` : ""}
       </label>
       {subs.length > 0 && (
         <div className="mb-2 overflow-hidden rounded-xl border border-line">
@@ -412,9 +409,9 @@ function Subtasks({ task, onOpen }: { task: LionelTask; onOpen?: (id: string) =>
               <button
                 aria-label={x.done_at ? "החזרה" : "סימון כבוצע"}
                 onClick={(e) => (x.done_at ? uncompleteTask(x) : completeTask(x, { x: e.clientX, y: e.clientY }))}
-                className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border-2 text-[10px] text-white ${x.done_at ? "border-emerald-600 bg-emerald-600" : "border-fg-faint hover:border-(--la)"}`}
+                className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border-2 text-[10px] text-white ${x.wont ? "border-fg-faint bg-fg-faint" : x.done_at ? "border-emerald-600 bg-emerald-600" : "border-fg-faint hover:border-(--la)"}`}
               >
-                {x.done_at && "✓"}
+                {x.done_at && (x.wont ? "✕" : "✓")}
               </button>
               <button
                 className={`min-w-0 flex-1 truncate text-start text-[14px] ${x.done_at ? "text-fg-faint line-through" : ""}`}

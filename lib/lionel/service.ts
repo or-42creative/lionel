@@ -8,10 +8,12 @@ import { randomUUID } from "node:crypto";
 import { q } from "./db";
 import { namesFor, orgOf, orgPeople, sameOrg } from "./identity";
 import { dateInTz, nextDueAfterComplete, rollMissed } from "./dates";
+import { dateDropsSnooze } from "./views";
 import { gameState, revokeDone, rewardDone } from "./gameServer";
 import type { Reward } from "./game";
-import { handlersOf, isHandler, type Handler, type Via } from "./agents";
-import type { LionelDone, LionelExamples, LionelInbox, LionelNotification, LionelList, LionelLogEntry, LionelPerson, LionelSpace, LionelSync, LionelTask, Recur } from "./types";
+import { handlersOf, isHandler, isWho, WHO, type Handler, type Via, type Who } from "./agents";
+import { bumpTask, describeChange, LOG_MAX, logTask, readLog, TASK_COLS, type Change } from "./taskLog";
+import type { LionelDone, LionelExamples, LionelInbox, LionelNotification, LionelList, LionelLogEntry, LionelPerson, LionelTaskLog, LionelSpace, LionelSync, LionelTask, Recur } from "./types";
 
 import { LionelError } from "./errors";
 export { LionelError };
@@ -24,23 +26,27 @@ function toTask(r: Row): LionelTask {
     id: r.id as string,
     list_id: r.list_id as string,
     title: r.title as string,
-    notes: (r.notes as string) ?? null,
+    notes: (r.pinned_text as string) ?? null,
+    last_log: r.last_log ? { ...(r.last_log as LionelTask["last_log"] & object), at: new Date((r.last_log as { at: string }).at).toISOString() } : null,
     due_date: (r.due_date as string) ?? null,
     due_time: (r.due_time as string) ?? null,
     priority: Number(r.priority ?? 0),
     recur: (r.recur as Recur) ?? null,
     snoozed_until: iso(r.snoozed_until),
     waiting_on: (r.waiting_on as string) ?? null,
+    waiting_since: iso(r.waiting_since),
     follow_up_date: (r.follow_up_date as string) ?? null,
     follow_up: !!r.follow_up,
     assignee_email: (r.assignee_email as string) ?? null,
     done_at: iso(r.done_at),
+    wont: !!r.done_at && !!r.wont,
     archived_at: iso(r.archived_at),
     parent_id: (r.parent_id as string) ?? null,
     sort: Number(r.sort ?? 0),
     via: (r.via as Via) ?? null,
-    handler: (r.handler as Handler) ?? null,
+    handlers: (r.handlers as Who[] | null)?.length ? (r.handlers as Who[]) : null,
     handler_email: (r.handler_email as string) ?? null,
+    continues_id: (r.continues_id as string) ?? null,
     source_url: (r.source_url as string) ?? null,
     source_id: (r.source_id as string) ?? null,
     source_email: (r.source_email as string) ?? null,
@@ -74,9 +80,9 @@ async function requireMember(email: string, listId: string) {
   return role;
 }
 
-async function requireTask(email: string, taskId: string): Promise<LionelTask> {
+export async function requireTask(email: string, taskId: string): Promise<LionelTask> {
   const rows = await q(
-    `SELECT t.* FROM lionel_tasks t JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1 WHERE t.id = $2`,
+    `SELECT ${TASK_COLS} FROM lionel_tasks t JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1 WHERE t.id = $2`,
     [email, taskId],
   );
   if (!rows[0]) throw new LionelError(404, "המשימה לא נמצאה");
@@ -143,13 +149,13 @@ export async function sync(me: LionelPerson): Promise<LionelSync> {
   if (await ensurePersonal(me.email, lists, !!org)) lists = await getLists(me.email);
   // פתוחות, מה שבוצע בשבוע האחרון, ומה שבארכיון ב-90 הימים האחרונים
   const rows = await q(
-    `SELECT t.* FROM lionel_tasks t JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1
+    `SELECT ${TASK_COLS} FROM lionel_tasks t JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1
      WHERE (t.done_at IS NULL OR t.done_at > now() - interval '7 days')
        AND (t.archived_at IS NULL OR t.archived_at > now() - interval '90 days')`,
     [me.email],
   );
-  const doneRows = await q<{ id: string; task_id: string; done_at: Date | string }>(
-    `SELECT d.id::text AS id, d.task_id, d.done_at FROM lionel_done_log d
+  const doneRows = await q<{ id: string; task_id: string; done_at: Date | string; wont: boolean }>(
+    `SELECT d.id::text AS id, d.task_id, d.done_at, d.wont FROM lionel_done_log d
      JOIN lionel_tasks t ON t.id = d.task_id JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1
      WHERE d.email = $1 AND d.done_at > now() - interval '14 days' ORDER BY d.done_at DESC LIMIT 300`,
     [me.email],
@@ -157,8 +163,8 @@ export async function sync(me: LionelPerson): Promise<LionelSync> {
   // משימות שבוצעו ונמצאות ביומן נשארות בנתונים גם אחרי 7 ימים, כדי שרשימת "בוצעו" תראה אותן
   const have = new Set(rows.map((r) => r.id as string));
   const missing = [...new Set(doneRows.map((d) => d.task_id))].filter((id) => !have.has(id));
-  const extra = missing.length ? await q(`SELECT * FROM lionel_tasks WHERE id = ANY($1)`, [missing]) : [];
-  const done: LionelDone[] = doneRows.map((d) => ({ id: d.id, task_id: d.task_id, done_at: new Date(d.done_at).toISOString() }));
+  const extra = missing.length ? await q(`SELECT ${TASK_COLS} FROM lionel_tasks t WHERE t.id = ANY($1)`, [missing]) : [];
+  const done: LionelDone[] = doneRows.map((d) => ({ id: d.id, task_id: d.task_id, done_at: new Date(d.done_at).toISOString(), ...(d.wont ? { wont: true } : {}) }));
   const game = await gameState(me.email).catch((e) => (console.error("[lionel game]", (e as Error).message), null));
   return { me, org, lists, tasks: [...rows, ...extra].map(toTask), v: await version(me.email), examples: await examples(), agents: await agentsOf(me.email), done, inbox: await inbox(me.email), game };
 }
@@ -188,7 +194,7 @@ export async function todayForWidget(email: string, space: LionelSpace = "work",
   await rollSkipped(email);
   const today = dateInTz(new Date());
   const rows = await q(
-    `SELECT t.* FROM lionel_tasks t JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1
+    `SELECT ${TASK_COLS} FROM lionel_tasks t JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1
      JOIN lionel_lists l ON l.id = t.list_id AND l.kind = 'tasks'
      WHERE m.space = $3 AND m.archived_at IS NULL AND t.archived_at IS NULL
        AND t.done_at IS NULL AND (t.snoozed_until IS NULL OR t.snoozed_until <= now()) AND NOT t.follow_up
@@ -199,7 +205,7 @@ export async function todayForWidget(email: string, space: LionelSpace = "work",
   const [dn] = await q<{ n: number }>(
     `SELECT count(*)::int AS n FROM lionel_done_log d JOIN lionel_tasks t ON t.id = d.task_id
      JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1
-     WHERE d.email = $1 AND m.space = $2 AND (d.done_at AT TIME ZONE 'Asia/Jerusalem')::date = $3::date`,
+     WHERE d.email = $1 AND NOT d.wont AND m.space = $2 AND (d.done_at AT TIME ZONE 'Asia/Jerusalem')::date = $3::date`,
     [email, space, today],
   ).catch(() => [{ n: 0 }]);
   return {
@@ -283,10 +289,14 @@ export async function duplicateList(email: string, listId: string, name?: string
   const src = (await getLists(email)).find((l) => l.id === listId)!;
   const { id } = await createList(email, (name ?? "").trim().slice(0, 100) || `${src.name} (עותק)`, src.kind, src.space);
   await q(
-    `INSERT INTO lionel_tasks (id, list_id, title, notes, due_date, due_time, priority, recur, snoozed_until, waiting_on, follow_up_date, sort, created_by)
-     SELECT md5(random()::text || clock_timestamp()::text || t.id), $1, t.title, t.notes, t.due_date, t.due_time, t.priority, t.recur,
-            t.snoozed_until, t.waiting_on, t.follow_up_date, t.sort, $2
-     FROM lionel_tasks t WHERE t.list_id = $3 AND t.done_at IS NULL AND t.archived_at IS NULL`,
+    `WITH src AS MATERIALIZED (
+       SELECT t.*, md5(random()::text || clock_timestamp()::text || t.id) AS nid FROM lionel_tasks t WHERE t.list_id = $3 AND t.done_at IS NULL AND t.archived_at IS NULL
+     ), pins AS (
+       INSERT INTO lionel_task_log (task_id, email, via, action, body, pinned)
+       SELECT src.nid, $2, 'manual', 'note', g.body, true FROM src JOIN lionel_task_log g ON g.task_id = src.id AND g.pinned AND g.body IS NOT NULL ORDER BY g.at, g.id
+     )
+     INSERT INTO lionel_tasks (id, list_id, title, due_date, due_time, priority, recur, snoozed_until, waiting_on, waiting_since, follow_up_date, sort, created_by)
+     SELECT nid, $1, title, due_date, due_time, priority, recur, snoozed_until, waiting_on, waiting_since, follow_up_date, sort, $2 FROM src`,
     [id, email, listId],
   );
   return { id };
@@ -366,13 +376,26 @@ export async function removeMember(email: string, listId: string, memberEmail: s
 export type TaskInput = Partial<
   Pick<
     LionelTask,
-    "list_id" | "title" | "notes" | "due_date" | "due_time" | "priority" | "recur" | "snoozed_until" | "waiting_on" | "follow_up_date" | "follow_up" | "assignee_email" | "handler" | "source_url" | "source_id"
+    "list_id" | "title" | "notes" | "due_date" | "due_time" | "priority" | "recur" | "snoozed_until" | "waiting_on" | "follow_up_date" | "follow_up" | "assignee_email" | "handlers" | "continues_id" | "source_url" | "source_id"
   >
-> & { source_text?: string | null };
+> & {
+  source_text?: string | null;
+  /** חיבורים ולשוניות ישנות: מטפל אחד */
+  handler?: string | null;
+  /** בביטול מחיקה: המשימה שנמחקה, כדי שהיומן שלה יחזור */
+  log_from?: string;
+};
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{2}:\d{2}$/;
-const FIELDS = ["list_id", "title", "notes", "due_date", "due_time", "priority", "recur", "snoozed_until", "waiting_on", "follow_up_date", "follow_up", "assignee_email", "handler", "source_url"] as const;
+const FIELDS = ["list_id", "title", "due_date", "due_time", "priority", "recur", "snoozed_until", "waiting_on", "follow_up_date", "follow_up", "assignee_email", "source_url", "continues_id"] as const;
+
+/** טקסט ליומן. ארוך מדי: שגיאה, ולא חיתוך בשקט */
+function logText(v: unknown): string | null {
+  const t = typeof v === "string" ? v.trim() : "";
+  if (t.length > LOG_MAX) throw new LionelError(400, "הטקסט ארוך מדי ליומן (עד 10,000 תווים). טקסט ארוך: source_text או קישור");
+  return t || null;
+}
 
 function clean(input: TaskInput): TaskInput {
   const out: TaskInput = {};
@@ -383,7 +406,8 @@ function clean(input: TaskInput): TaskInput {
     out.title = t.slice(0, 500);
   }
   if ("list_id" in input) out.list_id = str(input.list_id) ?? undefined;
-  if ("notes" in input) out.notes = str(input.notes)?.slice(0, 10000) ?? null;
+  if ("notes" in input) out.notes = logText(input.notes);
+  if ("continues_id" in input) out.continues_id = str(input.continues_id);
   if ("due_date" in input) {
     const d = str(input.due_date);
     if (d && !DATE_RE.test(d)) throw new LionelError(400, "תאריך לא תקין");
@@ -419,10 +443,16 @@ function clean(input: TaskInput): TaskInput {
     out.follow_up_date = d;
   }
   if ("assignee_email" in input) out.assignee_email = str(input.assignee_email)?.toLowerCase() ?? null;
-  if ("handler" in input) {
+  if ("handlers" in input) {
+    const list = input.handlers == null ? [] : Array.isArray(input.handlers) ? (input.handlers as unknown[]) : [input.handlers];
+    if (!list.every(isWho)) throw new LionelError(400, "עוזר לא מוכר");
+    // כולם מסומנים זה כמו אף אחד: פתוחה לכולם
+    const picked = WHO.filter((w) => list.includes(w));
+    out.handlers = picked.length && picked.length < WHO.length ? picked : null;
+  } else if ("handler" in input) {
     const h = str(input.handler);
     if (h && h !== "me" && !isHandler(h)) throw new LionelError(400, "עוזר לא מוכר");
-    out.handler = isHandler(h) ? h : null;
+    out.handlers = isHandler(h) ? [h] : null;
   }
   if ("source_url" in input) {
     const u = str(input.source_url);
@@ -476,32 +506,78 @@ export async function getSource(email: string, taskId: string) {
   return { title: task.title, source_url: task.source_url, text: row.body };
 }
 
-/** רושם מי עשה מה. לא זורק: כישלון ביומן לא מפיל פעולה שהצליחה */
-export async function logTask(email: string, via: Via, taskId: string, action: string, note?: string | null) {
-  await q(`INSERT INTO lionel_task_log (task_id, email, via, action, note) VALUES ($1, $2, $3, $4, $5)`, [
-    taskId,
-    email,
-    via,
-    action,
-    (note ?? "").trim().slice(0, 2000) || null,
-  ]).catch((e) => console.error("[lionel log]", (e as Error).message));
-}
-
-const FIELD_LABEL: Record<string, string> = {
-  list_id: "רשימה", title: "כותרת", notes: "הערות", due_date: "תאריך", due_time: "שעה", priority: "עדיפות", recur: "חזרה",
-  snoozed_until: "נודניק", waiting_on: "מחכה ל", follow_up_date: "תאריך מעקב", follow_up: "פולואו אפ", assignee_email: "אחראי",
-  handler: "מי מטפל", source_url: "קישור למקור", source_text: "טקסט מקור",
-};
-export const changedFields = (input: TaskInput) => Object.keys(input ?? {}).map((k) => FIELD_LABEL[k]).filter(Boolean).join(", ");
-
+/** היומן של משימה אחת, החדש ראשון */
 export async function taskHistory(email: string, taskId: string): Promise<LionelLogEntry[]> {
   await requireTask(email, taskId);
-  const rows = await q<{ id: string; email: string; via: string; action: string; note: string | null; at: Date | string }>(
-    `SELECT id::text AS id, email, via, action, note, at FROM lionel_task_log WHERE task_id = $1 ORDER BY lionel_task_log.id DESC LIMIT 50`,
-    [taskId],
+  return readLog(taskId, email, namesFor);
+}
+
+/** היומן, ועם משימת המשך גם היומן של המשימה הקודמת (אם יש לי גישה אליה) */
+export async function taskLog(email: string, taskId: string): Promise<LionelTaskLog> {
+  const task = await requireTask(email, taskId);
+  const before = task.continues_id ? await requireTask(email, task.continues_id).catch(() => null) : null;
+  const next = await q<{ id: string; title: string; done_at: Date | string | null; wont: boolean }>(
+    `SELECT t.id, t.title, t.done_at, t.wont FROM lionel_tasks t JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1 WHERE t.continues_id = $2 ORDER BY t.created_at`,
+    [email, taskId],
   );
-  const names = await namesFor([...new Set(rows.map((r) => r.email))]);
-  return rows.map((r) => ({ id: r.id, who: names.get(r.email) ?? r.email, via: r.via, action: r.action, note: r.note, at: iso(r.at)! }));
+  return {
+    log: await readLog(taskId, email, namesFor),
+    prev: before && { id: before.id, title: before.title, done_at: before.done_at, wont: before.wont, log: await readLog(before.id, email, namesFor) },
+    next: next.map((n) => ({ id: n.id, title: n.title, done_at: iso(n.done_at), wont: !!n.wont })),
+  };
+}
+
+/** שורה חדשה ביומן */
+export async function addLog(email: string, via: Via, taskId: string, text: unknown, pinned = false, note?: string | null): Promise<LionelTask> {
+  await requireTask(email, taskId);
+  const body = logText(text);
+  if (!body) throw new LionelError(400, "חסר טקסט לשורה ביומן");
+  await logTask(email, via, taskId, "note", { body, pinned, note });
+  return requireTask(email, taskId);
+}
+
+async function requireLog(email: string, logId: string) {
+  const [row] = await q<{ id: string; task_id: string; email: string; action: string; ref: string | null }>(
+    `SELECT id::text AS id, task_id, email, action, ref FROM lionel_task_log WHERE id = $1`,
+    [Number(logId) || 0],
+  );
+  if (!row) throw new LionelError(404, "השורה לא נמצאה");
+  await requireTask(email, row.task_id);
+  return row;
+}
+
+/** תיקון או מחיקה (טקסט ריק) של מה שכתוב בשורה שלי. מה שנרשם לבד נשאר */
+export async function editLog(email: string, logId: string, text: unknown) {
+  const row = await requireLog(email, logId);
+  if (row.email !== email) throw new LionelError(403, "אפשר לתקן רק שורות שלך");
+  const body = logText(text);
+  if (!body && row.action === "note") await q(`DELETE FROM lionel_task_log WHERE id = $1`, [Number(row.id)]);
+  else await q(`UPDATE lionel_task_log SET body = $1, edited_at = now(), pinned = pinned AND $1::text IS NOT NULL WHERE id = $2`, [body, Number(row.id)]);
+  // הגיבוי של ההערה הישנה: שלא תחזור כשהסכימה רצה שוב
+  if (row.ref === "notes") await q(`UPDATE lionel_tasks SET notes = NULL WHERE id = $1`, [row.task_id]);
+  await bumpTask(row.task_id);
+  return { ok: true };
+}
+
+export async function pinLog(email: string, logId: string, pinned: boolean) {
+  const row = await requireLog(email, logId);
+  await q(`UPDATE lionel_task_log SET pinned = $1 WHERE id = $2 AND body IS NOT NULL`, [pinned, Number(row.id)]);
+  await bumpTask(row.task_id);
+  return { ok: true };
+}
+
+/** עדכון משימה עם שורה ביומן: מה השתנה נכתב לבד, ו-why הוא הסיבה */
+export async function updateTaskLogged(email: string, via: Via, taskId: string, input: TaskInput, why?: unknown, suffix = ""): Promise<{ task: LionelTask; change: Change | null }> {
+  const before = await requireTask(email, taskId);
+  const body = [logText(why), logText(input.notes)].filter(Boolean).join("\n") || null;
+  const task = await updateTask(email, taskId, input);
+  let listName: string | null = null;
+  if (task.list_id !== before.list_id) listName = (await q<{ name: string }>(`SELECT name FROM lionel_lists WHERE id = $1`, [task.list_id]))[0]?.name ?? null;
+  const person = task.handlers?.includes("me") ? (await namesFor([email])).get(email) : null;
+  const change = describeChange(before, task, Object.keys(input), { list: listName, person });
+  if (change) await logTask(email, via, taskId, "update", { ...change, note: change.note + suffix, body });
+  else if (body) await logTask(email, via, taskId, "note", { body, note: suffix.replace(/^ · /, "") });
+  return { task: change || body ? await requireTask(email, taskId) : task, change };
 }
 
 async function checkAssignee(listId: string, assignee: string | null | undefined) {
@@ -521,17 +597,18 @@ export async function createTask(email: string, input: TaskInput & { parent_id?:
   if (!d.list_id) throw new LionelError(400, "חסרה רשימה");
   await requireMember(email, d.list_id);
   await checkAssignee(d.list_id, d.assignee_email);
+  const before = d.continues_id ? await requireTask(email, d.continues_id) : null;
   const sourceId = await sourceFor(email, input);
   const id = randomUUID();
   await q(
-    `INSERT INTO lionel_tasks (id, list_id, title, notes, due_date, due_time, priority, recur, snoozed_until, waiting_on, follow_up_date, assignee_email, sort, created_by, parent_id, follow_up,
-       via, handler, handler_email, source_url, source_id, source_email)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
+    `INSERT INTO lionel_tasks (id, list_id, title, continues_id, due_date, due_time, priority, recur, snoozed_until, waiting_on, follow_up_date, assignee_email, sort, created_by, parent_id, follow_up,
+       via, handlers, handler_email, source_url, source_id, source_email, handler, waiting_since)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, CASE WHEN $10::text IS NULL THEN NULL ELSE now() END)`,
     [
       id,
       d.list_id,
       d.title,
-      d.notes ?? null,
+      d.continues_id ?? null,
       d.due_date ?? null,
       d.due_time ?? null,
       d.priority ?? 0,
@@ -545,16 +622,39 @@ export async function createTask(email: string, input: TaskInput & { parent_id?:
       parentId,
       d.follow_up ?? false,
       via,
-      d.handler ?? null,
-      d.handler ? email : null,
+      d.handlers ?? null,
+      d.handlers ? email : null,
       d.source_url ?? null,
       sourceId,
       sourceId ? email : null,
+      soleHandler(d.handlers),
     ],
   );
-  await logTask(email, via, id, "create");
+  if (!(await restoreLog(email, input.log_from, id))) {
+    await logTask(email, via, id, "create", { note: before ? `המשך של: ${before.title}` : null });
+    if (d.notes) await logTask(email, via, id, "note", { body: d.notes, pinned: true });
+    if (before) await logTask(email, via, before.id, "next", { note: `נפתחה משימת המשך: ${d.title}` });
+  }
   await bump(d.list_id);
   return requireTask(email, id);
+}
+
+/** העמודה הישנה (עוזר יחיד), כדי שאפשר יהיה לחזור לגרסה קודמת */
+const soleHandler = (h: Who[] | null | undefined) => (h?.length === 1 && h[0] !== "me" ? h[0] : null);
+
+/** ביטול מחיקה: היומן של המשימה שמחקתי עובר למשימה שנוצרה במקומה */
+async function restoreLog(email: string, from: unknown, id: string): Promise<boolean> {
+  if (typeof from !== "string" || !from) return false;
+  const [gone] = await q(
+    `SELECT 1 FROM lionel_task_log WHERE task_id = $1 AND email = $2 AND action = 'delete' AND at > now() - interval '1 hour'
+       AND NOT EXISTS (SELECT 1 FROM lionel_tasks WHERE id = $1) LIMIT 1`,
+    [from, email],
+  );
+  if (!gone) return false;
+  await q(`DELETE FROM lionel_task_log WHERE task_id = $1 AND action = 'delete'`, [from]);
+  await q(`UPDATE lionel_task_log SET task_id = $1, ref = NULL WHERE task_id = $2`, [id, from]);
+  await q(`UPDATE lionel_tasks t SET via = g.via, created_by = g.email FROM lionel_task_log g WHERE t.id = $1 AND g.task_id = $1 AND g.action = 'create'`, [id]);
+  return true;
 }
 
 export async function updateTask(email: string, taskId: string, input: TaskInput): Promise<LionelTask> {
@@ -565,6 +665,11 @@ export async function updateTask(email: string, taskId: string, input: TaskInput
     if (!("assignee_email" in d) && task.assignee_email && !(await roleIn(task.assignee_email, d.list_id))) d.assignee_email = null;
   }
   await checkAssignee(d.list_id ?? task.list_id, d.assignee_email);
+  if (dateDropsSnooze(task, d)) d.snoozed_until = null;
+  if (d.continues_id) {
+    if (d.continues_id === taskId) throw new LionelError(400, "משימה לא יכולה להמשיך את עצמה");
+    await requireTask(email, d.continues_id);
+  }
   const sets: string[] = [];
   const vals: unknown[] = [];
   for (const k of FIELDS) {
@@ -573,10 +678,11 @@ export async function updateTask(email: string, taskId: string, input: TaskInput
     vals.push(k === "recur" ? (v ? JSON.stringify(v) : null) : (v ?? null));
     sets.push(`${k} = $${vals.length}`);
   }
-  if ("handler" in d) {
-    vals.push(d.handler ? email : null);
-    sets.push(`handler_email = $${vals.length}`);
+  if ("handlers" in d) {
+    vals.push(d.handlers ?? null, d.handlers ? email : null, soleHandler(d.handlers));
+    sets.push(`handlers = $${vals.length - 2}`, `handler_email = $${vals.length - 1}`, `handler = $${vals.length}`);
   }
+  if ("waiting_on" in d && (d.waiting_on ?? null) !== task.waiting_on) sets.push(`waiting_since = ${d.waiting_on ? "now()" : "NULL"}`);
   if (typeof input.source_text === "string" && input.source_text.trim()) {
     if (task.source_id && task.source_email !== email) throw new LionelError(400, "למשימה הזאת כבר יש טקסט מקור של מישהו אחר");
     vals.push(await sourceFor(email, { source_text: input.source_text }), email);
@@ -602,9 +708,20 @@ export async function updateTask(email: string, taskId: string, input: TaskInput
   return requireTask(email, taskId);
 }
 
-/** סימון כבוצע. משימה חוזרת עוברת לתאריך הבא במקום להיסגר */
-export async function completeTask(email: string, taskId: string, today = dateInTz(new Date())) {
+/**
+ * סימון כבוצע. משימה חוזרת עוברת לתאריך הבא במקום להיסגר.
+ * wont = "לא יקרה": אותה סגירה (חוזרת תחזור במופע הבא), אבל לא נספר כבוצע ובלי פרס.
+ */
+export async function completeTask(email: string, taskId: string, today = dateInTz(new Date()), wont = false): Promise<{ task: LionelTask; previous: LionelTask; log_id?: string; reward?: Reward | null }> {
   const task = await requireTask(email, taskId);
+  if (!task.recur && task.done_at) {
+    if (wont && task.wont) return { task, previous: task };
+    // שינוי דעה: סימון אחד מחליף את השני
+    if (wont !== task.wont) {
+      await uncompleteTask(email, taskId);
+      return completeTask(email, taskId, today, wont);
+    }
+  }
   if (task.recur) {
     // המופע של היום כבר סומן, והמשימה עברה למופע עתידי: סימון נוסף באותו יום הוא כמעט תמיד טעות
     // (למשל מתוך הרשימה, שם המשימה נראית פתוחה), ולא מקפיצים אותה עוד מופע קדימה
@@ -615,10 +732,16 @@ export async function completeTask(email: string, taskId: string, today = dateIn
       return { task: await requireTask(email, taskId), previous: task };
     }
     if (task.due_date && task.due_date > today) {
-      const [already] = await q(
-        `SELECT 1 FROM lionel_done_log WHERE task_id = $1 AND (done_at AT TIME ZONE 'Asia/Jerusalem')::date = $2::date LIMIT 1`,
+      const [already] = await q<{ id: string; email: string; wont: boolean }>(
+        `SELECT id::text AS id, email, wont FROM lionel_done_log WHERE task_id = $1 AND (done_at AT TIME ZONE 'Asia/Jerusalem')::date = $2::date
+         ORDER BY lionel_done_log.id DESC LIMIT 1`,
         [taskId, today],
       );
+      if (already && already.wont !== wont && already.email === email) {
+        // "לא יקרה" ובסוף כן קרה (או להפך): הסימון של היום מתחלף, והמופע הבא נשאר
+        await undoDone(email, already.id);
+        return completeTask(email, taskId, today, wont);
+      }
       if (already) return { task, previous: task };
     }
     const next = nextDueAfterComplete(task.due_date, task.recur, today);
@@ -631,32 +754,34 @@ export async function completeTask(email: string, taskId: string, today = dateIn
     // משימה חוזרת: תתי המשימות נפתחות מחדש לסבב הבא, והתאריכים שלהן זזים באותו מרחק
     const shift = task.due_date ? Math.round((Date.parse(next) - Date.parse(task.due_date)) / 864e5) : 0;
     await q(
-      `UPDATE lionel_tasks SET done_at = NULL, snoozed_until = NULL, updated_at = now(),
+      `UPDATE lionel_tasks SET done_at = NULL, wont = false, snoozed_until = NULL, updated_at = now(),
          due_date = CASE WHEN due_date IS NULL THEN NULL ELSE due_date + $2::int END
        WHERE parent_id = $1`,
       [taskId, shift],
     );
-    const log = await logDone(email, task);
+    const log = await logDone(email, task, wont);
     await bump(task.list_id);
     return { task: await requireTask(email, taskId), previous: task, ...log };
   }
   // אבא שנסגר סוגר איתו את תתי המשימות הפתוחות (באותו רגע, כדי שביטול יחזיר בדיוק אותן)
   await q(
-    `UPDATE lionel_tasks SET done_at = now(), snoozed_until = NULL, updated_at = now()
+    `UPDATE lionel_tasks SET done_at = now(), wont = $2, snoozed_until = NULL, updated_at = now()
      WHERE id = $1 OR (parent_id = $1 AND done_at IS NULL)`,
-    [taskId],
+    [taskId, wont],
   );
-  const log = await logDone(email, task);
+  const log = await logDone(email, task, wont);
   await bump(task.list_id);
   return { task: await requireTask(email, taskId), previous: task, ...log };
 }
 
-async function logDone(email: string, task: LionelTask): Promise<{ log_id: string; reward: Reward | null }> {
-  const [row] = await q<{ id: string }>(`INSERT INTO lionel_done_log (task_id, email, prev) VALUES ($1, $2, $3) RETURNING id::text AS id`, [
+async function logDone(email: string, task: LionelTask, wont: boolean): Promise<{ log_id: string; reward: Reward | null }> {
+  const [row] = await q<{ id: string }>(`INSERT INTO lionel_done_log (task_id, email, prev, wont) VALUES ($1, $2, $3, $4) RETURNING id::text AS id`, [
     task.id,
     email,
     JSON.stringify({ due_date: task.due_date, follow_up_date: task.follow_up_date, snoozed_until: task.snoozed_until }),
+    wont,
   ]);
+  if (wont) return { log_id: row.id, reward: null };
   // פרס של מצב גיימינג. נכשל? הסימון עצמו כבר נשמר, וזה העיקר
   const reward = await rewardDone(email, task, Number(row.id)).catch((e) => (console.error("[lionel game]", (e as Error).message), null));
   return { log_id: row.id, reward };
@@ -694,7 +819,7 @@ export async function undoDone(email: string, logId: string) {
 /** פתיחה מחדש: המשימה, ותתי המשימות שנסגרו יחד איתה */
 async function reopen(task: LionelTask) {
   await q(
-    `UPDATE lionel_tasks SET done_at = NULL, updated_at = now()
+    `UPDATE lionel_tasks SET done_at = NULL, wont = false, updated_at = now()
      WHERE id = $1 OR (parent_id = $1 AND $2::timestamptz IS NOT NULL AND done_at = $2::timestamptz)`,
     [task.id, task.done_at],
   );
@@ -715,6 +840,8 @@ export async function uncompleteTask(email: string, taskId: string) {
 
 export async function deleteTask(email: string, taskId: string) {
   const task = await requireTask(email, taskId);
+  // תתי המשימות נמחקות יחד: נרשם גם אצלן, כדי שביטול יחזיר גם את היומן שלהן
+  await q(`INSERT INTO lionel_task_log (task_id, email, via, action) SELECT id, $2, 'manual', 'delete' FROM lionel_tasks WHERE parent_id = $1`, [taskId, email]);
   await q(`DELETE FROM lionel_tasks WHERE id = $1`, [taskId]);
   await bump(task.list_id);
 }
@@ -743,14 +870,18 @@ export async function duplicateTask(email: string, taskId: string): Promise<Lion
     assignee_email: t.assignee_email,
     source_url: t.source_url,
     source_id: t.source_id,
-    ...(t.handler_email === email ? { handler: t.handler } : {}),
+    ...(t.handler_email === email ? { handlers: t.handlers } : {}),
   });
   if (!t.parent_id)
     await q(
-      `INSERT INTO lionel_tasks (id, list_id, title, notes, due_date, due_time, priority, recur, waiting_on, follow_up_date, assignee_email, sort, created_by, parent_id)
-       SELECT md5(random()::text || clock_timestamp()::text || s.id), s.list_id, s.title, s.notes, s.due_date, s.due_time, s.priority, s.recur,
-              s.waiting_on, s.follow_up_date, s.assignee_email, s.sort, $2, $3
-       FROM lionel_tasks s WHERE s.parent_id = $1 AND s.archived_at IS NULL`,
+      `WITH src AS MATERIALIZED (
+         SELECT s.*, md5(random()::text || clock_timestamp()::text || s.id) AS nid FROM lionel_tasks s WHERE s.parent_id = $1 AND s.archived_at IS NULL
+       ), pins AS (
+         INSERT INTO lionel_task_log (task_id, email, via, action, body, pinned)
+         SELECT src.nid, $2, 'manual', 'note', g.body, true FROM src JOIN lionel_task_log g ON g.task_id = src.id AND g.pinned AND g.body IS NOT NULL ORDER BY g.at, g.id
+       )
+       INSERT INTO lionel_tasks (id, list_id, title, due_date, due_time, priority, recur, waiting_on, waiting_since, follow_up_date, assignee_email, sort, created_by, parent_id)
+       SELECT nid, list_id, title, due_date, due_time, priority, recur, waiting_on, waiting_since, follow_up_date, assignee_email, sort, $2, $3 FROM src`,
       [t.id, email, copy.id],
     );
   return copy;
@@ -777,7 +908,7 @@ async function mergedSource(email: string, tasks: LionelTask[]): Promise<TaskInp
 }
 
 /**
- * מיזוג משימות: הראשונה נשארת, והשאר נכנסות להערות שלה (כותרת והערות) ונמחקות.
+ * מיזוג משימות: הראשונה נשארת, והשאר נכנסות ליומן שלה (כותרת ומה שנעוץ, ואחריהן מה שנכתב בהן) ונמחקות.
  * תאריך: המוקדם מביניהן. עדיפות: הגבוהה מביניהן.
  */
 export async function mergeTasks(email: string, ids: string[]): Promise<LionelTask> {
@@ -786,10 +917,8 @@ export async function mergeTasks(email: string, ids: string[]): Promise<LionelTa
   const tasks: LionelTask[] = [];
   for (const id of ids) tasks.push(await requireTask(email, id));
   const [first, ...rest] = tasks;
-  const notes = [first.notes, ...rest.map((t) => (t.notes ? `• ${t.title}\n${t.notes}` : `• ${t.title}`))].filter(Boolean).join("\n");
   const dates = tasks.map((t) => t.due_date).filter(Boolean) as string[];
   await updateTask(email, first.id, {
-    notes,
     priority: Math.max(...tasks.map((t) => t.priority)),
     ...(dates.length ? { due_date: dates.sort()[0] } : {}),
     ...(await mergedSource(email, tasks)),
@@ -797,15 +926,20 @@ export async function mergeTasks(email: string, ids: string[]): Promise<LionelTa
   // תתי המשימות של המשימות שמתמזגות עוברות למשימה שנשארת
   await q(`UPDATE lionel_tasks SET parent_id = $1 WHERE parent_id = ANY($2) AND id <> $1`, [first.id, rest.map((t) => t.id)]);
   if (first.parent_id) await q(`UPDATE lionel_tasks SET parent_id = NULL WHERE parent_id = $1`, [first.id]);
-  for (const t of rest) await deleteTask(email, t.id);
+  for (const t of rest) {
+    await logTask(email, "manual", first.id, "note", { body: t.notes ? `• ${t.title}\n${t.notes}` : `• ${t.title}`, pinned: true, note: "מוזגה לכאן" });
+    await q(`UPDATE lionel_task_log SET task_id = $1, ref = NULL WHERE task_id = $2 AND body IS NOT NULL AND NOT pinned`, [first.id, t.id]);
+    await q(`UPDATE lionel_tasks SET continues_id = $1 WHERE continues_id = $2 AND id <> $1`, [first.id, t.id]);
+    await deleteTask(email, t.id);
+  }
   return requireTask(email, first.id);
 }
 
-/** חיפוש חופשי בכותרות ובהערות (ל-Claude ולתוסף) */
+/** חיפוש חופשי בכותרות וביומן (ל-Claude ולתוסף) */
 export async function searchTasks(email: string, text: string, includeDone = false): Promise<LionelTask[]> {
   const rows = await q(
-    `SELECT t.* FROM lionel_tasks t JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1
-     WHERE (t.title ILIKE $2 OR t.notes ILIKE $2) AND t.archived_at IS NULL ${includeDone ? "" : "AND t.done_at IS NULL"}
+    `SELECT ${TASK_COLS} FROM lionel_tasks t JOIN lionel_members m ON m.list_id = t.list_id AND m.email = $1
+     WHERE (t.title ILIKE $2 OR EXISTS (SELECT 1 FROM lionel_task_log g WHERE g.task_id = t.id AND g.body ILIKE $2)) AND t.archived_at IS NULL ${includeDone ? "" : "AND t.done_at IS NULL"}
      ORDER BY t.done_at NULLS FIRST, t.due_date NULLS LAST LIMIT 50`,
     [email, `%${(text ?? "").replace(/[%_\\]/g, (c) => "\\" + c)}%`],
   );
@@ -924,8 +1058,8 @@ export async function respondHandoff(email: string, handoffId: string, accept: b
   let listId: string | null = null;
   if (accept && task) {
     listId = await defaultList(email, "work");
-    await q(`UPDATE lionel_tasks SET list_id = $1, assignee_email = NULL, handler = NULL, handler_email = NULL, snoozed_until = NULL, parent_id = NULL, updated_at = now() WHERE id = $2`, [listId, h.task_id]);
-    await q(`UPDATE lionel_tasks SET list_id = $1, assignee_email = NULL, handler = NULL, handler_email = NULL, updated_at = now() WHERE parent_id = $2`, [listId, h.task_id]);
+    await q(`UPDATE lionel_tasks SET list_id = $1, assignee_email = NULL, handler = NULL, handlers = NULL, handler_email = NULL, snoozed_until = NULL, parent_id = NULL, updated_at = now() WHERE id = $2`, [listId, h.task_id]);
+    await q(`UPDATE lionel_tasks SET list_id = $1, assignee_email = NULL, handler = NULL, handlers = NULL, handler_email = NULL, updated_at = now() WHERE parent_id = $2`, [listId, h.task_id]);
     await bump(task.list_id);
     await bump(listId);
   } else if (task) await bump(task.list_id);
@@ -975,12 +1109,12 @@ export async function usageStats(orgId: string) {
        SELECT created_by AS e FROM lionel_tasks WHERE created_at > now() - interval '1 day'
        UNION SELECT email FROM lionel_done_log WHERE done_at > now() - interval '1 day') x`,
   );
-  const completers = await one(`SELECT count(DISTINCT email)::int AS n FROM lionel_done_log`);
+  const completers = await one(`SELECT count(DISTINCT email)::int AS n FROM lionel_done_log WHERE NOT wont`);
   const claude = await one(`SELECT count(DISTINCT email)::int AS n FROM lionel_oauth_tokens`);
   const tasks = await one(`SELECT count(*)::int AS n FROM lionel_tasks`);
   const tasks7 = await one(`SELECT count(*)::int AS n FROM lionel_tasks WHERE created_at > now() - interval '7 days'`);
-  const done = await one(`SELECT count(*)::int AS n FROM lionel_done_log`);
-  const done7 = await one(`SELECT count(*)::int AS n FROM lionel_done_log WHERE done_at > now() - interval '7 days'`);
+  const done = await one(`SELECT count(*)::int AS n FROM lionel_done_log WHERE NOT wont`);
+  const done7 = await one(`SELECT count(*)::int AS n FROM lionel_done_log WHERE NOT wont AND done_at > now() - interval '7 days'`);
   const lists = await one(`SELECT count(*)::int AS n FROM lionel_lists`);
   const customLists = await one(`SELECT count(*)::int AS n FROM lionel_lists WHERE name <> 'המשימות שלי'`);
   const shopping = await one(`SELECT count(*)::int AS n FROM lionel_lists WHERE kind = 'shopping'`);
@@ -995,7 +1129,7 @@ export async function usageStats(orgId: string) {
        (SELECT count(DISTINCT e)::int FROM (SELECT created_by AS e FROM lionel_tasks WHERE (created_at AT TIME ZONE 'Asia/Jerusalem')::date = d
           UNION SELECT email FROM lionel_done_log WHERE (done_at AT TIME ZONE 'Asia/Jerusalem')::date = d) x) AS users,
        (SELECT count(*)::int FROM lionel_tasks WHERE (created_at AT TIME ZONE 'Asia/Jerusalem')::date = d) AS created,
-       (SELECT count(*)::int FROM lionel_done_log WHERE (done_at AT TIME ZONE 'Asia/Jerusalem')::date = d) AS done
+       (SELECT count(*)::int FROM lionel_done_log WHERE NOT wont AND (done_at AT TIME ZONE 'Asia/Jerusalem')::date = d) AS done
      FROM generate_series((now() AT TIME ZONE 'Asia/Jerusalem')::date - 13, (now() AT TIME ZONE 'Asia/Jerusalem')::date, interval '1 day') d`,
   ).catch(() => []);
   return {

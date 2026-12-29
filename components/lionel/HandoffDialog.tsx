@@ -78,7 +78,7 @@ export function HandoffDialog({ task, onClose }: { task: LionelTask; onClose: ()
   };
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 p-3 sm:items-center">
-      <div className="anim-pop w-full max-w-md rounded-2xl bg-surface p-4 shadow-2xl">
+      <div className="anim-pop w-full max-w-md rounded-2xl bg-surface-solid p-4 shadow-2xl">
         <div className="mb-3 flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <div className="text-[12px] font-semibold text-(--la)">העברה למישהו בארגון</div>
@@ -97,7 +97,7 @@ export function HandoffDialog({ task, onClose }: { task: LionelTask; onClose: ()
           value={message}
           onChange={(e) => setMessage(e.target.value)}
         />
-        <p className="mt-2 text-[12.5px] text-fg-muted">המשימה נשארת אצלך עד שהצד השני מאשר אותה.</p>
+        <p className="mt-2 text-[12.5px] text-fg-muted">המשימה נשארת אצלך עד שהצד השני מאשר אותה. היומן שלה עובר איתה.</p>
         <div className="mt-4 flex gap-2">
           <button className="btn btn-primary flex-1 justify-center" disabled={!to} onClick={send}>
             שליחה

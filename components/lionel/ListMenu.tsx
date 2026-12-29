@@ -16,7 +16,7 @@ export function Dialog({ title, children, onClose }: { title: string; children: 
   }, [onClose]);
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 p-4 sm:items-center" onClick={onClose}>
-      <div className="anim-pop w-full max-w-sm rounded-2xl bg-surface p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div className="anim-pop w-full max-w-sm rounded-2xl bg-surface-solid p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <h3 className="mb-3 text-lg font-extrabold">{title}</h3>
         {children}
       </div>
@@ -75,7 +75,7 @@ export function ListMenu({ list, go }: { list: LionelList; go: (r: string) => vo
         <IMore />
       </button>
       {open && (
-        <div className="anim-pop absolute end-0 top-full z-30 mt-1 w-56 rounded-xl border border-line bg-surface p-1.5 shadow-xl">
+        <div className="anim-pop absolute end-0 top-full z-30 mt-1 w-56 rounded-xl border border-line bg-surface-solid p-1.5 shadow-xl">
           {item(<IEdit width={16} height={16} />, "שינוי שם", () => (setName(list.name), setMode("rename"), setOpen(false)))}
           {item(<span className="w-4 text-center text-[14px] leading-none">{list.emoji ?? "🙂"}</span>, "אימוג'י", () => (setMode("emoji"), setOpen(false)))}
           {item(<ICopy width={16} height={16} />, "שכפול", () => (setName(`${list.name} (עותק)`), setMode("duplicate"), setOpen(false)))}

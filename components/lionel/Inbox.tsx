@@ -82,7 +82,7 @@ export function InboxBell() {
       </button>
       {open && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/20" onClick={close}>
-          <aside onClick={(e) => e.stopPropagation()} className="anim-pop flex h-full w-full max-w-md flex-col bg-surface shadow-2xl">
+          <aside onClick={(e) => e.stopPropagation()} className="anim-pop flex h-full w-full max-w-md flex-col bg-surface-solid shadow-2xl">
             <div className="flex items-center gap-2 border-b border-line px-4 py-3">
               <h2 className="flex-1 text-lg font-extrabold">התראות</h2>
               <button className="btn-ghost px-1.5" aria-label="סגירה" onClick={close}>

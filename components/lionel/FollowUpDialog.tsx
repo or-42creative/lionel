@@ -41,7 +41,7 @@ export function FollowUpDialog({ task, onClose }: { task: LionelTask; onClose: (
       due_date: p.due_date ?? due,
       due_time: p.due_time,
       priority: p.priority,
-      notes: `המשך של: ${task.title}`,
+      continues_id: task.id,
     });
     if (created && assign && to) await handoffTask(created, to, message);
     else toast(`נוספה משימת המשך: ${p.title}`);
@@ -49,7 +49,7 @@ export function FollowUpDialog({ task, onClose }: { task: LionelTask; onClose: (
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 p-3 sm:items-center">
-      <div className="anim-pop w-full max-w-md rounded-2xl bg-surface p-4 shadow-2xl">
+      <div className="anim-pop w-full max-w-md rounded-2xl bg-surface-solid p-4 shadow-2xl">
         <div className="mb-3 flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <div className="text-[12px] font-semibold text-emerald-600">בוצע ✓</div>

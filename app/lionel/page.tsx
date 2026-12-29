@@ -1,8 +1,10 @@
 import type { Metadata, Viewport } from "next";
+import { avatarLooks } from "@/lib/lionel/gameServer";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { LionelHeader } from "@/components/LionelHeader";
 import { LionelApp } from "@/components/lionel/LionelApp";
+import { orgEmails, orgPhotos } from "@/lib/lionel/identity";
 import { currentViewer } from "@/lib/lionel/viewer";
 import { dbConfigured } from "@/lib/db";
 import { sync } from "@/lib/lionel/service";
@@ -53,7 +55,9 @@ export default async function LionelPage() {
   }
 
   // הנתונים נטענים בשרת ומגיעים עם הדף: אין מסך "טוען"
-  const initial = await sync({ email: viewer.email, name: viewer.name });
+  const [initial, photos] = await Promise.all([sync({ email: viewer.email, name: viewer.name }), orgPhotos(viewer.email, viewer.image)]);
+  // האווטארים של מי שבגיימינג: רק של אנשים מהארגון שלי
+  const looks = await orgEmails(viewer.email).then(avatarLooks).catch(() => ({}));
   // הסביבה האחרונה (עבודה / פרטי) נשמרת בעוגייה, כדי שהדף ייפתח בצבע הנכון בלי הבהוב
   // בלי ארגון יש רק פרטי
   const initialSpace = !initial.org || (await cookies()).get("lionel_space")?.value === "private" ? "private" : "work";
@@ -62,7 +66,7 @@ export default async function LionelPage() {
     <div className="min-h-screen">
       {/* במצב גיימינג: ליונל עם אוזניות */}
       {header(initial.game?.enabled ? GAMER_LOGO : undefined)}
-      <LionelApp initial={initial} initialSpace={initialSpace} />
+      <LionelApp initial={initial} initialSpace={initialSpace} photos={photos} looks={looks} />
     </div>
   );
 }

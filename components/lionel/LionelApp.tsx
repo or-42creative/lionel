@@ -9,7 +9,8 @@ import { filterView, isActive, isSnoozed, sortTasks, VIEW_TITLES, type ViewId } 
 import { StoreProvider, useStore } from "./store";
 import { IArchive, IBell, IEye, ICal, ICart, ICheck, IChevron, ICopy, IList, IMerge, IPlus, IRestore, ISelect, IShare, ISun, ITrash, IWait, IX } from "./icons";
 import { TodayBoard, localDay, todayProgress } from "./TodayBoard";
-import { Avatar, TaskRow } from "./TaskRow";
+import { Avatar, LooksContext, PhotosContext, TaskRow } from "./TaskRow";
+import type { Look } from "@/lib/lionel/game";
 import { TaskDetail } from "./TaskDetail";
 import { QuickAdd } from "./QuickAdd";
 import { ShareDialog } from "./ShareDialog";
@@ -22,12 +23,37 @@ import { InboxBell } from "./Inbox";
 import { SPACE_LABEL, SPACE_THEME } from "./ui";
 import { GameHud, ModeSwitch, useChallengeCelebration } from "./Game";
 
-export function LionelApp({ initial, initialSpace }: { initial: LionelSync; initialSpace: LionelSpace }) {
+export function LionelApp({
+  initial,
+  initialSpace,
+  photos = {},
+  looks = {},
+}: {
+  initial: LionelSync;
+  initialSpace: LionelSpace;
+  photos?: Record<string, string>;
+  looks?: Record<string, Look>;
+}) {
   return (
-    <StoreProvider initial={initial} initialSpace={initialSpace}>
-      <Shell />
-    </StoreProvider>
+    <PhotosContext.Provider value={photos}>
+      <StoreProvider initial={initial} initialSpace={initialSpace}>
+        <LooksBridge looks={looks}>
+          <Shell />
+        </LooksBridge>
+      </StoreProvider>
+    </PhotosContext.Provider>
   );
+}
+
+/** האווטאר שלי מתעדכן מיד כשמחליפים, והשאר כמו שנטענו עם הדף. מחוץ לגיימינג: בלי אווטאר שלי */
+function LooksBridge({ looks, children }: { looks: Record<string, Look>; children: ReactNode }) {
+  const { data } = useStore();
+  const me = data.me.email.toLowerCase();
+  const mine = data.game?.enabled ? data.game.look : undefined;
+  const merged = { ...looks };
+  if (mine?.avatar) merged[me] = mine;
+  else delete merged[me];
+  return <LooksContext.Provider value={merged}>{children}</LooksContext.Provider>;
 }
 
 /** מצב בחירה של כמה משימות (מיזוג, שכפול, ארכוב, מחיקה, העברה) */
@@ -336,7 +362,7 @@ function Nav({ current, listId, archive, doneView, go }: { current: ViewId | nul
             key={l.id}
             {...drag.item(l.id)}
             title="אפשר לגרור כדי לשנות את הסדר"
-            className={`${item(active)} select-none ${dragging ? "relative z-10 cursor-grabbing shadow-lg ring-2 ring-(--la)/40 bg-surface" : ""}`}
+            className={`${item(active)} select-none ${dragging ? "relative z-10 cursor-grabbing shadow-lg ring-2 ring-(--la)/40 bg-surface-solid" : ""}`}
             onClick={() => go(l.id)}
           >
             {l.emoji ? (
@@ -514,7 +540,7 @@ function SmartView({ view, onOpen, sel }: { view: ViewId; onOpen: (id: string) =
   );
 }
 
-/** משימות חוזרות שהמופע של היום שלהן כבר סומן (ועברו למופע הבא): מוצגות כ"בוצעו היום", לא כפתוחות */
+/** משימות חוזרות שהמופע של היום שלהן כבר סומן, כבוצע או כ"לא יקרה" (ועברו למופע הבא): לא מוצגות כפתוחות */
 function recurDoneToday(tasks: LionelTask[], done: LionelDone[] | undefined): Map<string, LionelDone> {
   const today = todayStr();
   const byId = new Map(tasks.map((t) => [t.id, t]));
@@ -535,8 +561,12 @@ function ListView({ list, onOpen, sel }: { list: LionelList; onOpen: (id: string
   const doneToday = recurDoneToday(all, data.done);
   const open = top.filter((t) => isActive(t) && !doneToday.has(t.id)).sort(sortTasks);
   const snoozed = top.filter((t) => !t.done_at && isSnoozed(t));
-  const done = all.filter((t) => t.done_at).sort((a, b) => b.done_at!.localeCompare(a.done_at!));
-  const recDone = top.filter((t) => doneToday.has(t.id)).sort(sortTasks);
+  const closed = all.filter((t) => t.done_at).sort((a, b) => b.done_at!.localeCompare(a.done_at!));
+  const done = closed.filter((t) => !t.wont);
+  const wont = closed.filter((t) => t.wont);
+  const recToday = top.filter((t) => doneToday.has(t.id)).sort(sortTasks);
+  const recDone = recToday.filter((t) => !doneToday.get(t.id)!.wont);
+  const recWont = recToday.filter((t) => doneToday.get(t.id)!.wont);
   const one = (x: LionelTask, nested = false) => (
     <TaskRow
       key={x.id}
@@ -572,7 +602,7 @@ function ListView({ list, onOpen, sel }: { list: LionelList; onOpen: (id: string
             row(x)
           ))}
         </Card>
-      ) : recDone.length ? null : (
+      ) : recToday.length ? null : (
         <Empty text="הרשימה ריקה" />
       )}
       {recDone.length > 0 && (
@@ -588,6 +618,16 @@ function ListView({ list, onOpen, sel }: { list: LionelList; onOpen: (id: string
           </Card>
         </div>
       )}
+      {recWont.length > 0 && (
+        <div className="mt-5">
+          <div className="mb-1.5 px-1 text-sm font-bold text-fg-muted">היום לא יקרה</div>
+          <Card>
+            {recWont.map((t) => (
+              <DoneRow key={t.id} task={t} entry={doneToday.get(t.id)!} sub={`הבא: ${dayLabel(t.due_date!)}`} onOpen={onOpen} />
+            ))}
+          </Card>
+        </div>
+      )}
       <Collapsible title="בנודניק" count={snoozed.length}>
         {snoozed.map((x) => (
           row(x)
@@ -595,6 +635,11 @@ function ListView({ list, onOpen, sel }: { list: LionelList; onOpen: (id: string
       </Collapsible>
       <Collapsible title="בוצעו לאחרונה" count={done.length}>
         {done.map((x) => (
+          row(x)
+        ))}
+      </Collapsible>
+      <Collapsible title="לא קרו" count={wont.length}>
+        {wont.map((x) => (
           row(x)
         ))}
       </Collapsible>
@@ -662,7 +707,7 @@ function DoneView({ onOpen }: { onOpen: (id: string) => void }) {
   const inLog = new Set(logged.map((d) => d.task_id));
   const old: LionelDone[] = tasks
     .filter((t) => t.done_at && !t.recur && !inLog.has(t.id))
-    .map((t) => ({ id: `task:${t.id}`, task_id: t.id, done_at: t.done_at! }));
+    .map((t) => ({ id: `task:${t.id}`, task_id: t.id, done_at: t.done_at!, wont: t.wont }));
   const items = [...logged, ...old].sort((a, b) => b.done_at.localeCompare(a.done_at));
   if (!items.length) return <Empty text="עוד לא סימנת כלום. יאללה, הראשונה מחכה 💪" />;
   const groups = new Map<string, LionelDone[]>();
@@ -674,7 +719,7 @@ function DoneView({ onOpen }: { onOpen: (id: string) => void }) {
         <div key={day} className="mb-5">
           <div className="mb-1.5 flex items-center px-1 text-sm font-bold text-fg-muted">
             <span className="flex-1">{dayLabel(day)}</span>
-            <span className="text-xs font-semibold text-emerald-600">{list.length} בוצעו</span>
+            <DayCount list={list} />
           </div>
           <Card>
             {list.map((d) => {
@@ -684,7 +729,7 @@ function DoneView({ onOpen }: { onOpen: (id: string) => void }) {
                   key={d.id}
                   task={t}
                   entry={d}
-                  sub={`${listName(listOf(t.list_id))} · ${new Date(d.done_at).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })}${t.recur ? " · חוזרת" : ""}`}
+                  sub={`${listName(listOf(t.list_id))} · ${new Date(d.done_at).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })}${t.recur ? " · חוזרת" : ""}${d.wont ? " · לא קרתה" : ""}`}
                   onOpen={onOpen}
                 />
               );
@@ -696,13 +741,25 @@ function DoneView({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
-/** שורה של משימה שבוצעה, עם ביטול: רגילה חוזרת לרשימה, חוזרת חוזרת לתאריך שהיה לה */
+/** "3 בוצעו · 1 לא קרתה". מה שלא קרה לא נספר עם מה שבוצע */
+function DayCount({ list }: { list: LionelDone[] }) {
+  const wont = list.filter((d) => d.wont).length;
+  const done = list.length - wont;
+  return (
+    <span className="text-xs font-semibold text-emerald-600">
+      {done > 0 && `${done} בוצעו`}
+      {wont > 0 && <span className="text-fg-faint">{`${done > 0 ? " · " : ""}${wont === 1 ? "אחת לא קרתה" : `${wont} לא קרו`}`}</span>}
+    </span>
+  );
+}
+
+/** שורה של משימה שבוצעה (או סומנה "לא יקרה"), עם ביטול: רגילה חוזרת לרשימה, חוזרת חוזרת לתאריך שהיה לה */
 function DoneRow({ task: t, entry, sub, onOpen }: { task: LionelTask; entry: LionelDone; sub: string; onOpen: (id: string) => void }) {
   const { undoDone } = useStore();
   return (
     <div className="flex items-center gap-3 border-b border-line px-3 py-2.5 last:border-b-0">
-      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white">
-        <ICheck width={12} height={12} strokeWidth={3} />
+      <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white ${entry.wont ? "bg-fg-faint" : "bg-emerald-600"}`}>
+        {entry.wont ? <IX width={12} height={12} strokeWidth={3} /> : <ICheck width={12} height={12} strokeWidth={3} />}
       </span>
       <button className="min-w-0 flex-1 text-start" onClick={() => onOpen(t.id)}>
         <div className="truncate text-[15px] text-fg-muted">{t.title}</div>

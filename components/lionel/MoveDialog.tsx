@@ -16,7 +16,7 @@ export function MoveDialog({ task, onClose }: { task: LionelTask; onClose: () =>
   const lists = data.lists.filter((l) => !l.archived && l.space === mySpace);
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 p-3 sm:items-center" onClick={onClose}>
-      <div className="anim-pop w-full max-w-sm overflow-hidden rounded-2xl bg-surface shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div className="anim-pop w-full max-w-sm overflow-hidden rounded-2xl bg-surface-solid shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-line px-4 py-3">
           <div className="min-w-0 flex-1">
             <div className="text-[12px] font-semibold text-fg-faint">העברה של</div>

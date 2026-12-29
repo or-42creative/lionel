@@ -1,18 +1,49 @@
 "use client";
 
-import { useRef, useState, type PointerEvent, type MouseEvent } from "react";
+import { createContext, useContext, useRef, useState, type PointerEvent, type MouseEvent } from "react";
+import { AvatarArt } from "./AvatarArt";
+import type { Look } from "@/lib/lionel/game";
 import type { LionelList, LionelTask } from "@/lib/lionel/types";
 import { describeRecur } from "@/lib/lionel/dates";
 import { dateTimeLabel, dayLabel, initials, todayStr } from "@/lib/lionel/format";
-import { IBell, IFlag, IEye, INote, IRepeat, IWait, ICheck, ISend, ISwap } from "./icons";
+import { IBell, IFlag, IEye, INote, IRepeat, IWait, ICheck, ISend, ISwap, IX } from "./icons";
 import { MoveDialog } from "./MoveDialog";
 import { TaskMenu } from "./TaskMenu";
-import { backFromSnooze, followUpDue, isSnoozed } from "@/lib/lionel/views";
+import { backFromSnooze, followUpDue, isSnoozed, waitingFor } from "@/lib/lionel/views";
 import { useStore } from "./store";
-import { VIA_LABEL } from "@/lib/lionel/agents";
+import { handlersText } from "@/lib/lionel/agents";
 import { listName } from "@/lib/lionel/emoji";
 
-export function Avatar({ name, email, size = 20 }: { name: string | null; email: string; size?: number }) {
+/** תמונות הפרופיל לפי מייל. בלי תמונה, או כשהיא לא נטענת: ראשי תיבות */
+export const PhotosContext = createContext<Record<string, string>>({});
+/** האווטארים של מי שבגיימינג ובחר אווטאר (מייל באותיות קטנות) */
+export const LooksContext = createContext<Record<string, Look>>({});
+
+export function Avatar({ name, email, size = 20, art }: { name: string | null; email: string; size?: number; art?: Look | null }) {
+  const photo = useContext(PhotosContext)[email.toLowerCase()];
+  const looks = useContext(LooksContext);
+  const look = art ?? looks[email.toLowerCase()];
+  const [broken, setBroken] = useState(false);
+  if (look?.avatar)
+    return (
+      <span title={name ?? email} className="inline-block shrink-0 rounded-full" style={{ width: size, height: size }}>
+        <AvatarArt look={look} size={size} />
+      </span>
+    );
+  if (photo && !broken)
+    return (
+      <img
+        src={photo}
+        alt=""
+        title={name ?? email}
+        width={size}
+        height={size}
+        referrerPolicy="no-referrer"
+        onError={() => setBroken(true)}
+        className="inline-block shrink-0 rounded-full bg-(--la)/10 object-cover"
+        style={{ width: size, height: size }}
+      />
+    );
   return (
     <span
       title={name ?? email}
@@ -106,7 +137,8 @@ export function TaskRow({ task, list, showList, onOpen, selecting, selected, onS
   const shared = (list?.members.length ?? 0) > 1;
   const parent = task.parent_id && !nested ? data.tasks.find((x) => x.id === task.parent_id) : undefined;
   const subs = task.parent_id ? [] : data.tasks.filter((x) => x.parent_id === task.id && !x.archived_at);
-  const subsDone = subs.filter((x) => x.done_at).length;
+  const subsAll = subs.filter((x) => !x.wont).length;
+  const subsDone = subs.filter((x) => x.done_at && !x.wont).length;
 
   const pull = Math.min(1, Math.abs(dx) / TH);
   return (
@@ -148,7 +180,9 @@ export function TaskRow({ task, list, showList, onOpen, selecting, selected, onS
         aria-label={done ? "החזרה" : "סימון כבוצע"}
         onClick={(e) => (done ? uncompleteTask(task) : completeTask(task, { x: e.clientX, y: e.clientY }))}
         className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
-          done
+          task.wont
+            ? "border-fg-faint bg-fg-faint text-white"
+            : done
             ? "border-emerald-600 bg-emerald-600 text-white"
             : task.priority === 2
               ? "border-coral hover:bg-coral/10"
@@ -157,7 +191,7 @@ export function TaskRow({ task, list, showList, onOpen, selecting, selected, onS
                 : "border-fg-faint hover:border-(--la) hover:bg-(--la)/10"
         }`}
       >
-        {done && <ICheck width={12} height={12} strokeWidth={3} />}
+        {done && (task.wont ? <IX width={12} height={12} strokeWidth={3} /> : <ICheck width={12} height={12} strokeWidth={3} />)}
       </button>
       )}
       {editing ? (
@@ -186,16 +220,17 @@ export function TaskRow({ task, list, showList, onOpen, selecting, selected, onS
         {parent && <div className="truncate text-[11.5px] font-semibold text-fg-faint">↳ {parent.title}</div>}
         <div className={`${nested ? "text-[14px]" : "text-[15px]"} leading-snug ${done ? "text-fg-faint line-through" : ""}`}>{task.title}</div>
         <div className="mt-1 flex flex-wrap items-center gap-1.5 empty:hidden">
+          {task.wont && <span className="chip bg-surface-2 text-fg-muted">לא קרתה</span>}
           {task.due_date && !done && (
             <span className={`chip ${overdue ? "bg-coral/10 text-coral" : isToday ? "bg-(--la)/10 text-(--la)" : "bg-surface-2 text-fg-muted"}`}>
               {dayLabel(task.due_date)}
               {task.due_time ? ` ${task.due_time}` : ""}
             </span>
           )}
-          {subs.length > 0 && (
-            <span className={`chip ${subsDone === subs.length ? "bg-emerald-500/10 text-emerald-600" : "bg-surface-2 text-fg-muted"}`} title="תתי משימות">
+          {subsAll > 0 && (
+            <span className={`chip ${subsDone === subsAll ? "bg-emerald-500/10 text-emerald-600" : "bg-surface-2 text-fg-muted"}`} title="תתי משימות">
               <ICheck width={12} height={12} />
-              {subsDone}/{subs.length}
+              {subsDone}/{subsAll}
             </span>
           )}
           {task.recur && (
@@ -211,10 +246,13 @@ export function TaskRow({ task, list, showList, onOpen, selecting, selected, onS
             </span>
           )}
           {task.waiting_on && !done && (
-            <span className={`chip ${followUpDue(task) ? "bg-orchid text-white" : "bg-orchid/10 text-orchid"}`}>
+            <span
+              className={`chip ${followUpDue(task) ? "bg-orchid text-white" : "bg-orchid/10 text-orchid"}`}
+              title={task.follow_up_date ? `תזכורת להציק: ${dayLabel(task.follow_up_date)}` : undefined}
+            >
               <IWait width={12} height={12} />
               {followUpDue(task) ? `להציק ל${task.waiting_on}` : `מחכה ל${task.waiting_on}`}
-              {task.follow_up_date && !followUpDue(task) ? ` · עד ${dayLabel(task.follow_up_date)}` : ""}
+              {waitingFor(task) ? ` · ${waitingFor(task)}` : ""}
             </span>
           )}
           {handoff && !done && (
@@ -241,12 +279,12 @@ export function TaskRow({ task, list, showList, onOpen, selecting, selected, onS
               {task.priority === 2 ? "דחוף" : "חשוב"}
             </span>
           )}
-          {task.handler && task.handler_email === data.me.email && !done && (
-            <span className="chip bg-(--la)/10 text-(--la)" title="מי מטפל במשימה">
-              אצל {VIA_LABEL[task.handler]}
+          {task.handlers && task.handler_email === data.me.email && !done && (
+            <span className="chip bg-(--la)/10 text-(--la)" title="מי מטפל במשימה. כל השאר לא נוגעים בה">
+              {task.handlers.join() === "me" ? "רק אני" : `${task.handlers.includes("me") ? "אצלי ו" : ""}אצל ${handlersText(task.handlers.filter((h) => h !== "me"))}`}
             </span>
           )}
-          {task.notes && <INote width={14} height={14} className="text-fg-faint" />}
+          {(task.notes || task.last_log?.body) && <INote width={14} height={14} className="text-fg-faint" aria-label="יש מה לקרוא ביומן" />}
           {showList && list && <span className="text-xs text-fg-faint">{listName(list)}</span>}
           {assignee && shared && <Avatar {...assignee} size={18} />}
         </div>

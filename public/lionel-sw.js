@@ -11,6 +11,7 @@ function todayIL() {
 
 function actionOp(action, id) {
   if (action === "done") return { op: "completeTask", id, today: todayIL() };
+  if (action === "wont") return { op: "wontTask", id, today: todayIL() };
   if (action === "hour") return { op: "updateTask", id, patch: { snoozed_until: new Date(Date.now() + 36e5).toISOString() } };
   return null;
 }

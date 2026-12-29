@@ -2,8 +2,9 @@
 
 import { useState, type ReactNode } from "react";
 import type { LionelTask } from "@/lib/lionel/types";
+import { wontLabel } from "@/lib/lionel/views";
 import { useStore } from "./store";
-import { IArchive, ICheck, ICopy, IEdit, IEye, IList, IMenu, ISend, ISwap, ITrash } from "./icons";
+import { IArchive, ICheck, ICopy, IEdit, IEye, IList, IMenu, ISend, ISwap, ITrash, IX } from "./icons";
 import { HandoffDialog } from "./HandoffDialog";
 import { FollowUpDialog } from "./FollowUpDialog";
 import { MoveDialog } from "./MoveDialog";
@@ -11,14 +12,16 @@ import { SPACE_LABEL } from "./ui";
 
 /** תפריט קטן לכל משימה: עריכה, שכפול, העברה לרשימה אחרת, העברה לסביבה השנייה, ארכיון ומחיקה */
 export function TaskMenu({ task, onOpen }: { task: LionelTask; onOpen: () => void }) {
-  const { data, duplicateTask, moveTask, archiveTask, deleteTask, cancelHandoff, updateTask, toast } = useStore();
+  const { data, wontTask, duplicateTask, moveTask, archiveTask, deleteTask, cancelHandoff, updateTask, toast } = useStore();
   const [handing, setHanding] = useState(false);
   const out = data.inbox?.outgoing.find((o) => o.task_id === task.id);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const [moving, setMoving] = useState(false);
   const [following, setFollowing] = useState(false);
 
-  const mySpace = data.lists.find((l) => l.id === task.list_id)?.space ?? "work";
+  const myList = data.lists.find((l) => l.id === task.list_id);
+  const shopping = myList?.kind === "shopping";
+  const mySpace = myList?.space ?? "work";
   const other = mySpace === "work" ? "private" : "work";
   const candidates = data.lists.filter((l) => l.space === other && !l.archived && l.kind === "tasks");
   const target =
@@ -29,7 +32,7 @@ export function TaskMenu({ task, onOpen }: { task: LionelTask; onOpen: () => voi
   const open = (e: React.MouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     const W = 210;
-    const H = 410;
+    const H = 446;
     const left = Math.min(Math.max(8, r.left), window.innerWidth - W - 8);
     const top = r.bottom + H > window.innerHeight ? Math.max(8, r.top - H - 4) : r.bottom + 4;
     setPos({ top, left });
@@ -58,11 +61,12 @@ export function TaskMenu({ task, onOpen }: { task: LionelTask; onOpen: () => voi
       {pos && (
         <div className="fixed inset-0 z-50" onClick={close}>
           <div
-            className="anim-pop absolute w-[210px] rounded-xl border border-line bg-surface p-1 shadow-2xl"
+            className="anim-pop absolute w-[210px] rounded-xl border border-line bg-surface-solid p-1 shadow-2xl"
             style={{ top: pos.top, left: pos.left }}
             onClick={(e) => e.stopPropagation()}
           >
             {!task.done_at && item(<ICheck width={16} height={16} />, "בוצע + משימת המשך", () => setFollowing(true))}
+            {!task.done_at && !shopping && item(<IX width={16} height={16} />, wontLabel(task), () => void wontTask(task))}
             {item(<IEdit width={16} height={16} />, "עריכה", onOpen)}
             {!task.done_at &&
               item(<IEye width={16} height={16} />, task.follow_up ? "הסרה מפולואו אפ" : "פולואו אפ", () => {

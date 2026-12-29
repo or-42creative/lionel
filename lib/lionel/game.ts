@@ -64,9 +64,9 @@ export const ARENAS: Arena[] = [
   { id: "storage", name: "מחסן הציוד", xp: 500, line: "מישהו ראה את המטען של המצלמה?", color: "#ff7a45" },
   { id: "meeting", name: "חדר ישיבות", xp: 1500, line: "הפגישה הזאת יכלה להיות מייל", color: "#0d9488" },
   { id: "editing", name: "חדר עריכה", xp: 3500, line: "עוד גרסה אחת וזהו", color: "#7c5cff" },
-  { id: "studio", name: "אולפן", xp: 7000, line: "שקט, מצלמים", color: "#ed1e79" },
-  { id: "board", name: "משרד ההנהלה", xp: 12000, line: "הכיסא מסתובב. אתם גם.", color: "#22c55e" },
-  { id: "roof", name: "הגג", xp: 20000, line: "מכאן רואים את כל המשימות. סגורות.", color: "#38bdf8" },
+  { id: "studio", name: "אולפן", xp: 9000, line: "שקט, מצלמים", color: "#ed1e79" },
+  { id: "board", name: "משרד ההנהלה", xp: 20000, line: "הכיסא מסתובב. אתם גם.", color: "#22c55e" },
+  { id: "roof", name: "הגג", xp: 40000, line: "מכאן רואים את כל המשימות. סגורות.", color: "#38bdf8" },
 ];
 
 export function arenaFor(xp: number) {
@@ -361,7 +361,7 @@ export const ITEMS: Record<ItemId, { name: string; desc: string; emoji: string; 
 /** כמה שיקויים פעילים ביחד: עד פי 3 */
 export const MAX_MULT = 3;
 
-export type Loot = { diamonds: number; gems: number; xp: number; items: ItemId[]; gold: boolean; title?: string };
+export type Loot = { diamonds: number; gems: number; xp: number; items: ItemId[]; gold: boolean; title?: string; prop?: string };
 
 /** מה יוצא מתיבה. rand מוזרק כדי שאפשר לבדוק */
 export function rollChest(gold: boolean, rand: () => number = Math.random): Loot {
@@ -440,11 +440,14 @@ export const periodEnds = { addDays };
 
 // ---------- חנות: מסגרות, תגים ומשפטים ----------
 
-export type LookKind = "frame" | "badge" | "title";
+export type LookKind = "frame" | "badge" | "title" | "avatar" | "bg" | "prop";
 /** מחיר: יהלומים, או אבני חן לפריטים האגדיים */
 export type Price = { diamonds?: number; gems?: number };
-export type LookItem = { kind: LookKind; id: string; name: string; price: Price; rare?: "rare" | "legend" };
-export type Look = { frame: string | null; badge: string | null; title: string | null };
+export type PropSlot = "head" | "eyes" | "mouth" | "neck" | "side";
+/** chest: לא נמכר, יוצא רק מתיבת זהב. slot: איפה האביזר יושב (אחד לכל מקום) */
+export type LookItem = { kind: LookKind; id: string; name: string; price: Price; rare?: "rare" | "legend"; chest?: true; slot?: PropSlot };
+export type Look = { frame: string | null; badge: string | null; title: string | null; avatar: string | null; bg: string | null; props: string[] };
+export const NO_LOOK: Look = { frame: null, badge: null, title: null, avatar: null, bg: null, props: [] };
 
 const D = (diamonds: number): Price => ({ diamonds });
 const G = (gems: number): Price => ({ gems });
@@ -509,6 +512,56 @@ export const TITLES: LookItem[] = (
   ] as [string, string, number, ("rare" | "legend")?][]
 ).map(([id, name, d, rare]) => ({ kind: "title" as const, id, name, price: rare === "legend" ? G(2) : D(d), rare }));
 
-export const SHOP: LookItem[] = [...FRAMES, ...BADGES, ...TITLES];
+/** אווטארים: בחינם, בוחרים ומחליפים מתי שרוצים (public/lionel/avatar/a01.png...) */
+export const AVATARS: LookItem[] = (
+  [
+    ["a01", "תלתלים"], ["a02", "ג'ינג'י"], ["a03", "רובוט"], ["a04", "גור אריות"], ["a05", "קארה"],
+    ["a06", "זקן מלא"], ["a07", "חיג'אב"], ["a08", "סבא"], ["a09", "קוקו"], ["a10", "אפרו"],
+    ["a11", "שיער חלק"], ["a12", "פלנל"], ["a13", "חתול"], ["a14", "ינשוף"], ["a15", "חייזר"],
+    ["a16", "דינו"], ["a17", "פנדה"], ["a18", "שועל"], ["a19", "כסופה"], ["a20", "גיימר"],
+  ] as [string, string][]
+).map(([id, name]) => ({ kind: "avatar" as const, id, name, price: {} }));
+
+/** רקעים: שלושה בחינם (צבע ב-CSS), והשאר איורים (public/lionel/avatar/bg-<id>.jpg) */
+export const FREE_BGS = ["violet", "teal", "sunset"];
+export const BGS: LookItem[] = [
+  { kind: "bg", id: "violet", name: "סגול", price: {} },
+  { kind: "bg", id: "teal", name: "טורקיז", price: {} },
+  { kind: "bg", id: "sunset", name: "שקיעה", price: {} },
+  { kind: "bg", id: "kitchen", name: "המטבחון", price: D(120) },
+  { kind: "bg", id: "meeting", name: "חדר ישיבות", price: D(120) },
+  { kind: "bg", id: "library", name: "ספרייה", price: D(120) },
+  { kind: "bg", id: "beach", name: "חוף", price: D(150) },
+  { kind: "bg", id: "mountains", name: "הרים", price: D(150) },
+  { kind: "bg", id: "city", name: "עיר בשקיעה", price: D(150) },
+  { kind: "bg", id: "forest", name: "יער", price: D(150) },
+  { kind: "bg", id: "stage", name: "במה", price: D(200) },
+  { kind: "bg", id: "sea", name: "מתחת לים", price: D(200) },
+  { kind: "bg", id: "space", name: "חלל", price: D(250), rare: "rare" },
+  { kind: "bg", id: "candy", name: "ארץ הממתקים", price: D(250), rare: "rare" },
+  { kind: "bg", id: "arcade", name: "ארקייד", price: D(300), rare: "rare" },
+];
+
+/** אביזרים על האווטאר, אחד לכל מקום (public/lionel/avatar/prop-<id>.png) */
+export const PROPS: LookItem[] = [
+  { kind: "prop", id: "coffee", name: "כוס קפה", price: D(100), slot: "side" },
+  { kind: "prop", id: "mustache", name: "שפם", price: D(100), slot: "mouth" },
+  { kind: "prop", id: "partyhat", name: "כובע מסיבה", price: D(120), slot: "head" },
+  { kind: "prop", id: "bowtie", name: "פפיון", price: D(120), slot: "neck" },
+  { kind: "prop", id: "cap", name: "כובע מצחייה", price: D(150), slot: "head" },
+  { kind: "prop", id: "sunglasses", name: "משקפי שמש", price: D(150), slot: "eyes" },
+  { kind: "prop", id: "scarf", name: "צעיף", price: D(150), slot: "neck" },
+  { kind: "prop", id: "flowers", name: "זר פרחים", price: D(200), slot: "head" },
+  { kind: "prop", id: "headphones", name: "אוזניות", price: D(200), slot: "head" },
+  { kind: "prop", id: "pirate", name: "כובע פיראט", price: D(250), slot: "head", rare: "rare" },
+  { kind: "prop", id: "cat", name: "חתול על הכתף", price: D(300), slot: "side", rare: "rare" },
+  { kind: "prop", id: "wizard", name: "כובע קוסם", price: G(2), slot: "head", rare: "legend" },
+  { kind: "prop", id: "crown", name: "כתר", price: {}, slot: "head", rare: "legend", chest: true },
+  { kind: "prop", id: "halo", name: "הילה", price: {}, slot: "head", rare: "legend", chest: true },
+];
+
+export const isFree = (i: LookItem) => !i.chest && !i.price.diamonds && !i.price.gems;
+
+export const SHOP: LookItem[] = [...FRAMES, ...BADGES, ...TITLES, ...AVATARS, ...BGS, ...PROPS];
 export const lookItem = (kind: LookKind, id: string | null | undefined) =>
   id ? SHOP.find((i) => i.kind === kind && i.id === id) ?? null : null;

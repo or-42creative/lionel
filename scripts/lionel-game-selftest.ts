@@ -2,7 +2,7 @@
  * בדיקה עצמית למנוע של מצב הגיימינג בליונל (lib/lionel/game.ts), בלי מסד.
  * npm run lionel-game:selftest
  */
-import { ARENAS, CHALLENGES, MAX_MULT, arenaFor, evaluate, jlm, multAt, pickChallenges, potionWindow, rewardFor, rollChest, streakOf, streakWithFreezes, weekStart, type GameEvent } from "../lib/lionel/game";
+import { ARENAS, AVATARS, BGS, PROPS, SHOP, isFree, CHALLENGES, MAX_MULT, arenaFor, evaluate, jlm, multAt, pickChallenges, potionWindow, rewardFor, rollChest, streakOf, streakWithFreezes, weekStart, type GameEvent } from "../lib/lionel/game";
 
 let fails = 0;
 const check = (ok: boolean, label: string) => {
@@ -43,6 +43,8 @@ check(rewardFor(ev(T("10:00"), { sub: true }), 0, 0.5).diamonds === 3, "תת מ�
 // ארנות
 check(arenaFor(0).arena.id === "kitchen" && arenaFor(499).arena.id === "kitchen", "מטבחון עד 499");
 check(arenaFor(1500).arena.id === "meeting", "חדר ישיבות ב-1500");
+check(arenaFor(3500).arena.id === "editing" && arenaFor(8999).arena.id === "editing" && arenaFor(9000).arena.id === "studio", "מי שבחדר העריכה נשאר בו, והאולפן ב-9000");
+check(arenaFor(39_999).arena.id === "board" && arenaFor(40_000).arena.id === "roof", "הגג ב-40,000");
 check(arenaFor(99999).arena.id === "roof" && arenaFor(99999).next === null, "הגג הוא הסוף");
 check(ARENAS.every((a, i) => i === 0 || a.xp > ARENAS[i - 1].xp), "ארנות בסדר עולה");
 
@@ -133,6 +135,12 @@ const act = [
   { item: "focus" as const, mult: 3, from: T("10:30"), until: T("10:55") },
 ];
 check(multAt(act, T("10:10")) === 2 && multAt(act, T("10:40")) === MAX_MULT && multAt(act, T("11:30")) === 1, "מכפיל: נערם עד פי 3 ונגמר בזמן");
+
+// אווטאר: 20 בחינם, 3 רקעים בחינם, אביזרים עם מקום, אגדיים רק מתיבה
+check(AVATARS.length === 20 && AVATARS.every(isFree), "20 אווטארים בחינם");
+check(BGS.filter(isFree).length === 3 && BGS.length === 15, "3 רקעים בחינם מתוך 15");
+check(PROPS.every((p) => p.slot) && PROPS.filter((p) => p.chest).every((p) => !isFree(p)), "לכל אביזר מקום, ואביזר מתיבה לא בחינם");
+check(new Set(SHOP.map((i) => i.kind + ":" + i.id)).size === SHOP.length, "אין פריט כפול בחנות");
 
 console.log(fails ? `\n${fails} נכשלו` : "\nהכול עבר");
 process.exit(fails ? 1 : 0);

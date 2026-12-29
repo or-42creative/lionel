@@ -7,6 +7,7 @@ import { LionelError } from "./service";
 import { acceptInvite, createInvite, createOrg, orgEmails, orgMembers, removeFromOrg, setOrgDomain } from "./identity";
 import type { LionelSpace } from "./types";
 import type { Via } from "./agents";
+import { logTask } from "./taskLog";
 import { buyItem, equip, gameBoard, gameState, openChest, ownedOf, setEnabled, usePotion } from "./gameServer";
 import type { ItemId, LookKind } from "./game";
 
@@ -15,8 +16,8 @@ export type OpBody = { op: string } & Record<string, unknown>;
 export async function runOp(email: string, b: OpBody, via: Via = "manual"): Promise<unknown> {
   const s = (k: string) => (typeof b[k] === "string" ? (b[k] as string) : "");
   const space = (k = "space"): LionelSpace => (s(k) === "private" ? "private" : "work");
-  const logged = async <T>(action: string, result: T, note?: string) => {
-    await lionel.logTask(email, via, s("id"), action, note);
+  const logged = async <T>(action: string, result: T, tech = false) => {
+    await logTask(email, via, s("id"), action, { tech });
     return result;
   };
   switch (b.op) {
@@ -24,13 +25,25 @@ export async function runOp(email: string, b: OpBody, via: Via = "manual"): Prom
     case "createTask":
       return lionel.createTask(email, b.task as lionel.TaskInput, via);
     case "updateTask":
-      return logged("update", await lionel.updateTask(email, s("id"), b.patch as lionel.TaskInput), lionel.changedFields(b.patch as lionel.TaskInput));
-    case "completeTask":
-      return logged("done", await lionel.completeTask(email, s("id"), s("today") || undefined));
+      return (await lionel.updateTaskLogged(email, via, s("id"), b.patch as lionel.TaskInput)).task;
+    case "completeTask": {
+      const res = await lionel.completeTask(email, s("id"), s("today") || undefined);
+      // חוזרת מסומנת כל יום: השורות שלה מקופלות
+      return logged("done", res, !!res.task.recur);
+    }
+    case "wontTask":
+      // "לא יקרה": נסגרת בלי להיספר. חוזרת תחזור במופע הבא
+      return logged("wont", await lionel.completeTask(email, s("id"), s("today") || undefined, true));
     case "uncompleteTask":
       return logged("reopen", await lionel.uncompleteTask(email, s("id")));
     case "taskHistory":
-      return { log: await lionel.taskHistory(email, s("id")) };
+      return lionel.taskLog(email, s("id"));
+    case "addLog":
+      return lionel.addLog(email, via, s("id"), b.text, b.pinned === true);
+    case "editLog":
+      return lionel.editLog(email, s("id"), b.text);
+    case "pinLog":
+      return lionel.pinLog(email, s("id"), b.pinned !== false);
     case "taskSource":
       return lionel.getSource(email, s("id"));
     case "undoDone":

@@ -53,11 +53,11 @@ async function main() {
   check((await id.orgOf("dana@example.com"))?.role === "member", "חבר בארגון");
 
   // מישהו מבחוץ: רק פרטי
-  const out = await s.sync({ email: "solo@example.org", name: "סולו" });
+  const out = await s.sync({ email: "solo@gmail.com", name: "סולו" });
   check(out.org === null, "בלי ארגון: org = null");
   check(out.lists.length === 1 && out.lists[0].space === "private", "בלי ארגון: רק רשימה פרטית");
-  check((await s.people("solo@example.org")).length === 0, "בלי ארגון: אין עם מי לשתף");
-  await throws(() => s.addMember("solo@example.org", out.lists[0].id, "noa@example.com"), "בלי ארגון: אי אפשר לשתף");
+  check((await s.people("solo@gmail.com")).length === 0, "בלי ארגון: אין עם מי לשתף");
+  await throws(() => s.addMember("solo@gmail.com", out.lists[0].id, "noa@example.com"), "בלי ארגון: אי אפשר לשתף");
 
   // חבר בארגון: עבודה ופרטי
   const mine = await s.sync({ email: "noa@example.com", name: "נועה" });
@@ -66,9 +66,9 @@ async function main() {
   check(mine.lists.find((l) => l.id === "L1")?.members.find((m) => m.email === "gone@example.com")?.name === "לשעבר", "חברים ברשימה קיימת עם שמות");
   await s.addMember("noa@example.com", "L1", "dana@example.com");
   check((await s.getLists("dana@example.com")).some((l) => l.id === "L1"), "שיתוף בתוך הארגון עובד");
-  await throws(() => s.addMember("noa@example.com", "L1", "solo@example.org"), "שיתוף עם מישהו מחוץ לארגון נחסם");
+  await throws(() => s.addMember("noa@example.com", "L1", "solo@gmail.com"), "שיתוף עם מישהו מחוץ לארגון נחסם");
   const t = await s.createTask("noa@example.com", { list_id: "L1", title: "לבדוק" });
-  await throws(() => s.handoffTask("noa@example.com", t.id, "solo@example.org"), "העברה מחוץ לארגון נחסמת");
+  await throws(() => s.handoffTask("noa@example.com", t.id, "solo@gmail.com"), "העברה מחוץ לארגון נחסמת");
   await s.handoffTask("noa@example.com", t.id, "dana@example.com");
   check((await s.inbox("dana@example.com")).notifications.length === 1, "העברה בתוך הארגון עובדת");
 
@@ -80,10 +80,10 @@ async function main() {
 
   // דירוג: רק הארגון
   await setEnabled("noa@example.com", true);
-  await setEnabled("solo@example.org", true);
+  await setEnabled("solo@gmail.com", true);
   const boardOrg = await gameBoard("noa@example.com", id.namesFor, await id.orgEmails("noa@example.com"));
-  check(boardOrg.board.some((r) => r.email === "noa@example.com") && !boardOrg.board.some((r) => r.email === "solo@example.org"), "דירוג: רק אנשי הארגון");
-  const boardSolo = await gameBoard("solo@example.org", id.namesFor, await id.orgEmails("solo@example.org"));
+  check(boardOrg.board.some((r) => r.email === "noa@example.com") && !boardOrg.board.some((r) => r.email === "solo@gmail.com"), "דירוג: רק אנשי הארגון");
+  const boardSolo = await gameBoard("solo@gmail.com", id.namesFor, await id.orgEmails("solo@gmail.com"));
   check(boardSolo.board.length === 1, "דירוג בלי ארגון: רק אני");
 
   // סיום עבודה: דנה הוצאה מהארגון ונחסמה
@@ -99,9 +99,9 @@ async function main() {
   check(st.people.org === 4, `דוח: ${st.people.org} חברים בארגון (נועה, בוס, אורח, חדשה)`);
 
   // התחברות של ליונל עצמו
-  await sess.signInUser("google", { sub: "g1", email: "solo@example.org", name: "סולו", image: null });
-  const { token } = await sess.createSession("solo@example.org");
-  check((await sess.sessionEmail(token)) === "solo@example.org", "עוגיית התחברות תקפה");
+  await sess.signInUser("google", { sub: "g1", email: "solo@gmail.com", name: "סולו", image: null });
+  const { token } = await sess.createSession("solo@gmail.com");
+  check((await sess.sessionEmail(token)) === "solo@gmail.com", "עוגיית התחברות תקפה");
   check((await sess.sessionEmail("לא-נכון")) === null, "עוגייה לא נכונה נדחית");
   await sess.endSession(token);
   check((await sess.sessionEmail(token)) === null, "אחרי התנתקות העוגייה לא עובדת");
@@ -115,23 +115,32 @@ async function main() {
   check(blocked, "חסום לא נכנס עם גוגל");
 
   // ארגון חדש מבחוץ: יצירה, הזמנה, הצטרפות, דומיין, עזיבה
-  const acme = await id.createOrg("solo@example.org", "אקמי");
+  const acme = await id.createOrg("solo@gmail.com", "אקמי");
   check(acme.role === "owner", "יוצר הארגון הוא הבעלים");
-  await throws(() => id.createOrg("solo@example.org", "עוד"), "ארגון אחד לאדם");
-  const inv = await id.createInvite("solo@example.org");
+  await throws(() => id.createOrg("solo@gmail.com", "עוד"), "ארגון אחד לאדם");
+  const inv = await id.createInvite("solo@gmail.com");
   await throws(() => id.acceptInvite("noa@example.com", inv.token), "מי שבארגון אחר לא מצטרף בלי לעזוב");
-  await id.acceptInvite("friend@example.org", inv.token);
-  check((await id.orgOf("friend@example.org"))?.id === acme.id, "הצטרפות בקישור");
-  check((await s.people("solo@example.org")).some((p) => p.email === "friend@example.org"), "אחרי הצטרפות: אפשר לשתף");
-  check(!(await s.people("solo@example.org")).some((p) => p.email === "noa@example.com"), "לא רואים אנשים מארגון אחר");
-  await throws(() => id.createInvite("friend@example.org"), "חבר רגיל לא יוצר הזמנות");
-  await throws(() => id.acceptInvite("x@example.org", "קוד-שגוי"), "הזמנה שגויה נדחית");
-  await throws(() => id.setOrgDomain("solo@example.org", "gmail.com"), "דומיין ציבורי נחסם");
-  await throws(() => id.removeFromOrg("solo@example.org", "solo@example.org"), "הבעלים לא עוזב");
-  await id.removeFromOrg("friend@example.org", "friend@example.org");
-  check((await id.orgOf("friend@example.org")) === null, "עזיבת ארגון");
-  const after = await s.sync({ email: "solo@example.org", name: "סולו" });
+  await id.acceptInvite("friend@gmail.com", inv.token);
+  check((await id.orgOf("friend@gmail.com"))?.id === acme.id, "הצטרפות בקישור");
+  check((await s.people("solo@gmail.com")).some((p) => p.email === "friend@gmail.com"), "אחרי הצטרפות: אפשר לשתף");
+  check(!(await s.people("solo@gmail.com")).some((p) => p.email === "noa@example.com"), "לא רואים אנשים מארגון אחר");
+  await throws(() => id.createInvite("friend@gmail.com"), "חבר רגיל לא יוצר הזמנות");
+  await throws(() => id.acceptInvite("x@gmail.com", "קוד-שגוי"), "הזמנה שגויה נדחית");
+  await throws(() => id.setOrgDomain("solo@gmail.com", "gmail.com"), "דומיין ציבורי נחסם");
+  await throws(() => id.removeFromOrg("solo@gmail.com", "solo@gmail.com"), "הבעלים לא עוזב");
+  await id.removeFromOrg("friend@gmail.com", "friend@gmail.com");
+  check((await id.orgOf("friend@gmail.com")) === null, "עזיבת ארגון");
+  const after = await s.sync({ email: "solo@gmail.com", name: "סולו" });
   check(after.org?.id === acme.id && after.lists.some((l) => l.space === "work"), "אחרי יצירת ארגון נוצר גם מרחב עבודה");
+
+  const owner = { email: "noa@example.com" };
+  // תמונות: רק בתוך הארגון, ורק https
+  await q(`UPDATE lionel_users SET image = 'https://img.example/noa.jpg' WHERE email = $1`, [owner.email]);
+  await q(`UPDATE lionel_users SET image = 'javascript:alert(1)' WHERE email = 'boss@example.com'`);
+  const pics = await id.orgPhotos(owner.email, null);
+  check(pics[owner.email] === "https://img.example/noa.jpg" && Object.keys(pics).length === 1, "תמונה נשמרת, וקישור לא תקין נדחה");
+  check((await id.orgPhotos("solo@gmail.com", "https://img.example/solo.jpg"))["solo@gmail.com"] === "https://img.example/solo.jpg", "התמונה שלי מההתחברות");
+  check(!(await id.orgPhotos("solo@gmail.com", null))[owner.email], "לא רואים תמונות מארגון אחר");
 
   console.log(fails ? `\n${fails} נכשלו` : "\nהכול עבר");
   process.exit(fails ? 1 : 0);

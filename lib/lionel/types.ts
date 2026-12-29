@@ -1,5 +1,5 @@
 import type { ChallengeState, GameState } from "./game";
-import type { Handler, Via } from "./agents";
+import type { Handler, Via, Who } from "./agents";
 export type Recur = {
   freq: "daily" | "weekly" | "monthly" | "yearly";
   interval: number;
@@ -36,27 +36,36 @@ export type LionelTask = {
   id: string;
   list_id: string;
   title: string;
+  /** מה שנעוץ ביומן (מחליף את ההערות). בשליחה: פרטים שייכנסו ליומן */
   notes: string | null;
+  /** השורה המשמעותית האחרונה ביומן */
+  last_log: LionelLastLog | null;
   due_date: string | null;
   due_time: string | null;
   priority: number;
   recur: Recur | null;
   snoozed_until: string | null;
   waiting_on: string | null;
+  /** ממתי מחכים. null: לא ידוע */
+  waiting_since: string | null;
   follow_up_date: string | null;
   /** פולואו אפ: לא היום, אבל לעקוב שלא תתפספס. מוצגת במדור "פולואו אפ" ולא ב"היום" וב"בקרוב" */
   follow_up: boolean;
   assignee_email: string | null;
   done_at: string | null;
+  /** נסגרה כ"לא יקרה": done_at מלא, אבל היא לא בוצעה ולא נספרת */
+  wont: boolean;
   archived_at: string | null;
   /** תת משימה: המשימה שהיא שייכת אליה (רמה אחת בלבד) */
   parent_id: string | null;
   sort: number;
   /** דרך מי נוצרה. null: לפני שהתחלנו לרשום */
   via: Via | null;
-  /** איזה עוזר מטפל, ושל מי הוא. null: האדם עצמו */
-  handler: Handler | null;
+  /** מי מטפל, לפי הבחירה של handler_email. null: פתוחה לכולם */
+  handlers: Who[] | null;
   handler_email: string | null;
+  /** משימת המשך של המשימה הזאת */
+  continues_id: string | null;
   source_url: string | null;
   /** טקסט מקור ארוך. נפתח רק למי ששמר אותו (source_email) */
   source_id: string | null;
@@ -67,12 +76,35 @@ export type LionelTask = {
 };
 
 /** שורה ביומן של משימה */
-export type LionelLogEntry = { id: string; who: string; via: string; action: string; note: string | null; at: string };
+export type LionelLogEntry = {
+  id: string;
+  who: string;
+  /** שורה שלי: אפשר לתקן ולמחוק את מה שכתוב בה */
+  mine: boolean;
+  via: string;
+  action: string;
+  /** מה השתנה (נכתב לבד) */
+  note: string | null;
+  /** מה שכתבו */
+  body: string | null;
+  pinned: boolean;
+  tech: boolean;
+  at: string;
+  edited: boolean;
+};
+export type LionelLastLog = { via: string; email: string; at: string; action: string; note: string | null; body: string | null };
+export type LionelTaskLog = {
+  log: LionelLogEntry[];
+  /** המשימה שממנה המשכנו, עם היומן שלה */
+  prev: { id: string; title: string; done_at: string | null; wont: boolean; log: LionelLogEntry[] } | null;
+  /** משימות ההמשך של המשימה הזאת */
+  next: { id: string; title: string; done_at: string | null; wont: boolean }[];
+};
 
 export type LionelExamples = Record<LionelSpace, string[]>;
 
 /** סימון אחד כבוצע (מהיומן). משימה חוזרת יכולה להופיע כמה פעמים */
-export type LionelDone = { id: string; task_id: string; done_at: string };
+export type LionelDone = { id: string; task_id: string; done_at: string; /** "לא יקרה": לא נספר כבוצע */ wont?: boolean };
 
 export type LionelSync = {
   me: LionelPerson;

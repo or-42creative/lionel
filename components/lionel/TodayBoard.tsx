@@ -15,7 +15,7 @@ export function todayProgress(data: LionelSync, space: LionelSpace) {
   const tasks = data.tasks.filter((x) => ids.has(x.list_id));
   const left = filterView(tasks, "today").length;
   const done = (data.done ?? []).filter((d: LionelDone) => {
-    if (localDay(d.done_at) !== t) return false;
+    if (d.wont || localDay(d.done_at) !== t) return false;
     const task = data.tasks.find((x) => x.id === d.task_id);
     return task && ids.has(task.list_id);
   }).length;

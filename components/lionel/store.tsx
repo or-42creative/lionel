@@ -4,7 +4,7 @@ import { listName } from "@/lib/lionel/emoji";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LionelDone, LionelList, LionelNotification, LionelPerson, LionelSpace, LionelSync, LionelTask } from "@/lib/lionel/types";
 import { dayLabel, todayStr } from "@/lib/lionel/format";
-import { backFromSnooze, filterView } from "@/lib/lionel/views";
+import { backFromSnooze, dateDropsSnooze, filterView } from "@/lib/lionel/views";
 import { dateInTz } from "@/lib/lionel/dates";
 import { cheer, confetti } from "./celebrate";
 import { floatReward } from "./gameArt";
@@ -22,10 +22,12 @@ type Store = {
   /** המשימות ברשימות האלה */
   tasks: LionelTask[];
   refresh: (force?: boolean) => Promise<void>;
-  addTask: (t: Partial<LionelTask> & { list_id: string; title: string }) => Promise<LionelTask | undefined>;
+  addTask: (t: Partial<LionelTask> & { list_id: string; title: string; log_from?: string }) => Promise<LionelTask | undefined>;
   updateTask: (id: string, patch: Partial<LionelTask>) => Promise<void>;
   /** סימון כבוצע, עם קונפטי מהנקודה שסימנו (origin) */
   completeTask: (t: LionelTask, origin?: { x: number; y: number }) => Promise<void>;
+  /** "לא יקרה": נסגרת בלי להיספר כבוצעה. חוזרת תחזור במופע הבא */
+  wontTask: (t: LionelTask) => Promise<void>;
   /** ביטול סימון מתוך רשימת "בוצעו" */
   undoDone: (d: LionelDone) => Promise<void>;
   /** העברת משימה לרשימה אחרת (גם בסביבה השנייה), עם כל מה שיש בה */
@@ -166,21 +168,25 @@ export function StoreProvider({ initial, initialSpace, children }: { initial: Li
         const temp: LionelTask = {
           id: `tmp-${Date.now()}`,
           notes: null,
+          last_log: null,
           due_date: null,
           due_time: null,
           priority: 0,
           recur: null,
           snoozed_until: null,
           waiting_on: null,
+          waiting_since: null,
           follow_up_date: null,
           follow_up: false,
           assignee_email: null,
           done_at: null,
+          wont: false,
           archived_at: null,
           parent_id: null,
           sort: Date.now(),
           via: "manual",
-          handler: null,
+          handlers: null,
+          continues_id: null,
           handler_email: null,
           source_url: null,
           source_id: null,
@@ -204,19 +210,23 @@ export function StoreProvider({ initial, initialSpace, children }: { initial: Li
           assignee_email: temp.assignee_email,
           parent_id: temp.parent_id,
           // בביטול מחיקה: חוזרים גם המטפל והמקור
-          ...(temp.handler && temp.handler_email === data.me.email ? { handler: temp.handler } : {}),
+          ...(temp.handlers && temp.handler_email === data.me.email ? { handlers: temp.handlers } : {}),
+          continues_id: temp.continues_id,
+          ...(t.log_from ? { log_from: t.log_from } : {}),
           source_url: temp.source_url,
           source_id: temp.source_id,
         };
         return mutate((d) => ({ ...d, tasks: [...d.tasks, temp] }), () => lionelPost<LionelTask>({ op: "createTask", task }));
       },
-      updateTask: async (id, patch) => {
+      updateTask: async (id, change) => {
+        const cur = data.tasks.find((x) => x.id === id);
+        const patch = cur && dateDropsSnooze(cur, change) ? { ...change, snoozed_until: null } : change;
         await mutate(setTask(id, patch), () => lionelPost({ op: "updateTask", id, patch }));
       },
       completeTask: async (t, origin) => {
         // משימה חוזרת שכבר סומנה היום ועברה למופע הבא: לא מקפיצים אותה עוד מופע (גם השרת לא)
         const today = todayStr();
-        if (t.recur && t.due_date && t.due_date > today && (data.done ?? []).some((d) => d.task_id === t.id && dateInTz(new Date(d.done_at)) === today)) {
+        if (t.recur && t.due_date && t.due_date > today && (data.done ?? []).some((d) => d.task_id === t.id && !d.wont && dateInTz(new Date(d.done_at)) === today)) {
           toast(`כבר סומנה היום. הפעם הבאה: ${dayLabel(t.due_date)}`);
           return;
         }
@@ -264,12 +274,38 @@ export function StoreProvider({ initial, initialSpace, children }: { initial: Li
         showReward(res);
         toast(msg, () => s.uncompleteTask(t));
       },
+      wontTask: async (t) => {
+        const today = todayStr();
+        const future = !!t.recur && !!t.due_date && t.due_date > today;
+        if (future && backFromSnooze(t)) {
+          await s.updateTask(t.id, { snoozed_until: null });
+          toast(`ירדה מהיום. הפעם הבאה: ${dayLabel(t.due_date!)}`);
+          return;
+        }
+        if (future && (data.done ?? []).some((d) => d.task_id === t.id && dateInTz(new Date(d.done_at)) === today)) {
+          toast(`כבר סומנה היום. הפעם הבאה: ${dayLabel(t.due_date!)}`);
+          return;
+        }
+        const now = new Date().toISOString();
+        const entry: LionelDone = { id: `tmp-${Date.now()}`, task_id: t.id, done_at: now, wont: true };
+        const res = await mutate(
+          (d) => ({
+            ...d,
+            done: [entry, ...(d.done ?? [])],
+            tasks: t.recur ? d.tasks : d.tasks.map((x) => (x.id === t.id || (x.parent_id === t.id && !x.done_at) ? { ...x, done_at: now, wont: true } : x)),
+          }),
+          () => lionelPost<{ task: LionelTask; log_id?: string }>({ op: "wontTask", id: t.id, today }),
+        );
+        if (!res) return;
+        const undo = () => (res.log_id ? s.undoDone({ id: res.log_id, task_id: t.id, done_at: now, wont: true }) : s.uncompleteTask(t));
+        toast(t.recur && res.task.due_date ? `סומן שלא יקרה. הפעם הבאה: ${dayLabel(res.task.due_date)}` : "סומן שלא יקרה", () => void undo());
+      },
       uncompleteTask: async (t) => {
         const dropLast = (d: LionelSync) => {
           const i = (d.done ?? []).findIndex((x) => x.task_id === t.id);
           return i < 0 ? d : { ...d, done: d.done.filter((_, j) => j !== i) };
         };
-        await mutate((d) => dropLast(setTask(t.id, { done_at: null })(d)), () => lionelPost({ op: "uncompleteTask", id: t.id }));
+        await mutate((d) => dropLast(setTask(t.id, { done_at: null, wont: false })(d)), () => lionelPost({ op: "uncompleteTask", id: t.id }));
       },
       undoDone: async (entry) => {
         const t = data.tasks.find((x) => x.id === entry.task_id);
@@ -283,7 +319,7 @@ export function StoreProvider({ initial, initialSpace, children }: { initial: Li
           (d) => ({
             ...d,
             done: d.done.filter((x) => x.id !== entry.id),
-            tasks: t.recur ? d.tasks : d.tasks.map((x) => (x.id === t.id ? { ...x, done_at: null } : x)),
+            tasks: t.recur ? d.tasks : d.tasks.map((x) => (x.id === t.id ? { ...x, done_at: null, wont: false } : x)),
           }),
           () => lionelPost({ op: "undoDone", id: entry.id }),
         );
@@ -304,8 +340,8 @@ export function StoreProvider({ initial, initialSpace, children }: { initial: Li
           () => lionelPost({ op: "deleteTask", id: t.id }),
         );
         toast("המשימה נמחקה", async () => {
-          const back = await s.addTask({ ...t });
-          if (back) for (const x of subs) await s.addTask({ ...x, parent_id: back.id });
+          const back = await s.addTask({ ...t, log_from: t.id });
+          if (back) for (const x of subs) await s.addTask({ ...x, parent_id: back.id, log_from: x.id });
         });
       },
       addList: async (name, kind) => (await mutate((d) => d, () => lionelPost<{ id: string }>({ op: "createList", name, kind, space })))?.id,

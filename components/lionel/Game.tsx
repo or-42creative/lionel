@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ARENAS, BADGES, CHEST_EVERY, FRAMES, ITEMS, TITLES, arenaFor, lookItem, type Bag, type ChallengeState, type ItemId, type LookItem, type LookKind, type Loot, type Reward } from "@/lib/lionel/game";
+import { ARENAS, AVATARS, BADGES, BGS, CHEST_EVERY, FRAMES, ITEMS, PROPS, TITLES, arenaFor, isFree, lookItem, type Bag, type Look, type ChallengeState, type ItemId, type LookItem, type LookKind, type Loot, type Reward } from "@/lib/lionel/game";
 import { lionelPost, useStore } from "./store";
 import type { BoardRow, GameProfile } from "@/lib/lionel/gameServer";
 
@@ -10,13 +10,14 @@ type Tab = "quests" | "bag" | "shop" | "me" | "board" | "arenas";
 const TAB_TITLE: Record<Tab, [string, string]> = {
   quests: ["אתגרים", "מוגרלים מחדש כל יום וכל שבוע"],
   bag: ["התיק", `תיבה על כל ${CHEST_EVERY} יהלומים שנצברו`],
-  shop: ["החנות", "מסגרות, תגים ומשפטים. כולם רואים אותם בדירוג"],
+  shop: ["החנות", "אווטאר, רקעים, אביזרים ועוד. כולם רואים אותם"],
   me: ["האזור שלי", "כל מה שצברת עד עכשיו"],
   board: ["טבלת הדירוג", "XP של השבוע. מתאפס בכל ראשון"],
   arenas: ["הארנות", "מתקדמים עם XP. אי אפשר לרדת."],
 };
 import { confetti } from "./celebrate";
 import { Avatar } from "./TaskRow";
+import { AvatarArt } from "./AvatarArt";
 import { IX } from "./icons";
 import { ART } from "./gameArt";
 export { ART };
@@ -32,16 +33,22 @@ function applyTheme(t: "light" | "dark") {
  * שלושה מצבים: בהיר, כהה וגיימינג. בהיר וכהה הם של כל האתר (כמו הכפתור בכותרת),
  * גיימינג נשמר למשתמש בשרת, כדי שיהיה זהה בטלפון ובמחשב, וצובע רק את ליונל (על בסיס כהה).
  */
+const MODE_EVENT = "lionel-mode";
+
 export function useMode(): [Mode, (m: Mode) => void] {
   const { data, setGame } = useStore();
   const game = !!data.game?.enabled;
   const [base, setBase] = useState<"light" | "dark">("light");
   useEffect(() => {
-    setBase(localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light");
+    // המתג מופיע בכמה מקומות בעמוד: כולם קוראים מאותו מקום ומתעדכנים יחד
+    const read = () => setBase(localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light");
+    read();
+    window.addEventListener(MODE_EVENT, read);
+    return () => window.removeEventListener(MODE_EVENT, read);
   }, []);
   useEffect(() => {
     if (game) applyTheme("dark");
-    else applyTheme(base);
+    else applyTheme(localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light");
     // הלוגו בכותרת: ליונל עם אוזניות במצב גיימינג (בטעינה הוא כבר נכון מהשרת, זה למעבר בלי רענון)
     const img = document.querySelector<HTMLImageElement>('header a[aria-label="ליונל"] img');
     if (img && decodeURIComponent(img.src).includes(game ? ART.logo : ART.gamerLogo)) {
@@ -54,6 +61,7 @@ export function useMode(): [Mode, (m: Mode) => void] {
     localStorage.setItem(THEME_KEY, m);
     setBase(m);
     applyTheme(m);
+    window.dispatchEvent(new Event(MODE_EVENT));
     if (game) setGame(false);
   };
   return [game ? "game" : base, set];
@@ -122,7 +130,7 @@ export function GameHud() {
         <div className="absolute inset-0 bg-gradient-to-l from-[#12031a]/95 via-[#12031a]/70 to-[#12031a]/20" />
         <div className="relative flex items-center gap-3 p-3.5 sm:gap-4 sm:p-4">
           <div className="relative shrink-0">
-            <GameAvatar name={data.me.name} email={data.me.email} size={52} color={a.arena.color} frame={g.look?.frame} badge={g.look?.badge} />
+            <GameAvatar name={data.me.name} email={data.me.email} size={52} color={a.arena.color} frame={g.look?.frame} badge={g.look?.badge} art={g.look} />
             <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-[#12031a] px-1.5 text-[10px] font-black text-gold ring-1 ring-gold/50">
               {a.index + 1}
             </span>
@@ -429,7 +437,7 @@ function MePanel({ p, rank, of }: { p: GameProfile; rank: number; of: number }) 
         <img src={ART.arena(a.arena.id)} alt="" className="absolute inset-0 h-full w-full object-cover opacity-60" />
         <div className="absolute inset-0 bg-gradient-to-t from-[#12031a] via-[#12031a]/60 to-transparent" />
         <div className="relative flex flex-col items-center gap-1.5 px-4 pb-4 pt-6 text-center">
-          <GameAvatar name={data.me.name} email={data.me.email} size={64} color={a.arena.color} frame={g.look?.frame} badge={g.look?.badge} />
+          <GameAvatar name={data.me.name} email={data.me.email} size={64} color={a.arena.color} frame={g.look?.frame} badge={g.look?.badge} art={g.look} />
           <div className="text-[17px] font-black text-white">{data.me.name ?? data.me.email}</div>
           {g.look?.title && <div className="text-[12.5px] font-bold italic text-gold">״{lookItem("title", g.look.title)?.name}״</div>}
           <div className="text-[12px] font-semibold text-white/70">
@@ -481,7 +489,7 @@ function Board({ rows }: { rows: BoardRow[] }) {
         return (
           <div key={r.email} className={`flex items-center gap-2.5 rounded-2xl px-3 py-2 ${r.me ? "bg-gold/15 ring-1 ring-gold/60" : "bg-white/5 ring-1 ring-white/10"}`}>
             <span className="w-6 text-center text-[15px] font-black tabular-nums text-white/80">{medal[i] ?? i + 1}</span>
-            <GameAvatar name={r.name} email={r.email} size={30} color={a.arena.color} frame={r.frame} badge={r.badge} thin />
+            <GameAvatar name={r.name} email={r.email} size={30} color={a.arena.color} frame={r.frame} badge={r.badge} art={r} thin />
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px] font-extrabold text-white">
                 {r.name ?? r.email.split("@")[0]}
@@ -648,6 +656,7 @@ function ChestOpening({ state, onClose }: { state: { gold: boolean; loot: Loot |
         ...(l.gems ? [{ img: ART.gem, label: `+${l.gems} ${l.gems === 1 ? "אבן חן" : "אבני חן"}` }] : []),
         ...(l.xp ? [{ img: ART.xp, label: `+${l.xp} XP` }] : []),
         ...l.items.map((i) => ({ img: i === "freeze" ? ART.freeze : ART.potion(i), label: ITEMS[i].name })),
+        ...(l.prop ? [{ img: `/lionel/avatar/prop-${l.prop}.webp`, label: `אביזר אגדי: ${lookItem("prop", l.prop)?.name}` }] : []),
         ...(l.title ? [{ img: ART.mascot, label: `משפט חדש: ״${lookItem("title", l.title)?.name}״` }] : []),
       ]
     : [];
@@ -692,6 +701,7 @@ export function GameAvatar(p: {
   frame?: string | null;
   badge?: string | null;
   thin?: boolean;
+  art?: Look | null;
 }) {
   const b = Math.round(p.size * 0.46);
   return (
@@ -700,7 +710,7 @@ export function GameAvatar(p: {
         className={`game-ring rounded-full ${p.thin ? "p-[2px]" : "p-[3px]"} ${p.frame ? `game-frame game-frame-${p.frame}` : ""}`}
         style={{ ["--ring" as string]: p.color }}
       >
-        <Avatar name={p.name} email={p.email} size={p.size} />
+        <Avatar name={p.name} email={p.email} size={p.size} art={p.art} />
       </div>
       {p.badge && (
         <img
@@ -735,7 +745,7 @@ function ShopPanel() {
   const { data, refresh, toast } = useStore();
   const g = data.game!;
   const [owned, setOwned] = useState<Set<string> | null>(null);
-  const [sec, setSec] = useState<LookKind>("frame");
+  const [sec, setSec] = useState<LookKind>(g.look?.avatar ? "prop" : "avatar");
   const [ask, setAsk] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const load = () =>
@@ -746,7 +756,7 @@ function ShopPanel() {
     load();
   }, []);
   const a = arenaFor(g.xp);
-  const worn = (i: LookItem) => g.look?.[i.kind] === i.id;
+  const worn = (i: LookItem) => (i.kind === "prop" ? !!g.look?.props.includes(i.id) : g.look?.[i.kind] === i.id);
   const act = async (body: Record<string, unknown>, ok?: string) => {
     if (busy) return;
     setBusy(true);
@@ -764,8 +774,20 @@ function ShopPanel() {
       setAsk(null);
     }
   };
-  const list = sec === "frame" ? FRAMES : sec === "badge" ? BADGES : TITLES;
+  const list = { frame: FRAMES, badge: BADGES, title: TITLES, avatar: AVATARS, bg: BGS, prop: PROPS }[sec];
+  const base: Look = g.look ?? { frame: null, badge: null, title: null, avatar: null, bg: null, props: [] };
+  /** איך זה ייראה עליי: האווטאר שלי (או הראשון) עם הפריט הזה */
+  const preview = (i: LookItem): Look => {
+    const av = base.avatar ?? "a01";
+    if (i.kind === "avatar") return { ...base, avatar: i.id, props: [] };
+    if (i.kind === "bg") return { ...base, avatar: av, bg: i.id };
+    const slot = i.slot;
+    return { ...base, avatar: av, props: [...base.props.filter((x) => lookItem("prop", x)?.slot !== slot), i.id] };
+  };
   const sections: [LookKind, string][] = [
+    ["avatar", "אווטאר"],
+    ["bg", "רקעים"],
+    ["prop", "אביזרים"],
     ["frame", "מסגרות"],
     ["badge", "תגים"],
     ["title", "משפטים"],
@@ -773,7 +795,7 @@ function ShopPanel() {
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2 rounded-2xl bg-white/5 p-2.5 ring-1 ring-white/10">
-        <GameAvatar name={data.me.name} email={data.me.email} size={44} color={a.arena.color} frame={g.look?.frame} badge={g.look?.badge} />
+        <GameAvatar name={data.me.name} email={data.me.email} size={44} color={a.arena.color} frame={g.look?.frame} badge={g.look?.badge} art={g.look} />
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13px] font-extrabold text-white">{data.me.name ?? data.me.email}</div>
           <div className="truncate text-[11.5px] italic text-gold/90">{g.look?.title ? `״${lookItem("title", g.look.title)?.name}״` : "עוד בלי משפט"}</div>
@@ -789,12 +811,12 @@ function ShopPanel() {
           </span>
         </div>
       </div>
-      <div className="flex gap-1.5">
+      <div className="grid grid-cols-3 gap-1.5">
         {sections.map(([k, label]) => (
           <button
             key={k}
             onClick={() => setSec(k)}
-            className={`flex-1 rounded-full py-1.5 text-[12.5px] font-extrabold ring-1 ${sec === k ? "bg-white/15 text-white ring-white/30" : "text-white/55 ring-white/10 hover:text-white"}`}
+            className={`rounded-full py-1.5 text-[12.5px] font-extrabold ring-1 ${sec === k ? "bg-white/15 text-white ring-white/30" : "text-white/55 ring-white/10 hover:text-white"}`}
           >
             {label}
           </button>
@@ -806,17 +828,23 @@ function ShopPanel() {
         <div className={sec === "title" ? "grid gap-2" : "grid grid-cols-2 gap-2"}>
           {list.map((i) => {
             const key = `${i.kind}:${i.id}`;
-            const has = owned.has(key);
+            const free = isFree(i);
+            const has = free || owned.has(key);
             const on = worn(i);
-            const cant = !has && ((i.price.diamonds ?? 0) > g.diamonds || (i.price.gems ?? 0) > g.gems);
+            const cant = !has && !!i.chest ? true : !has && ((i.price.diamonds ?? 0) > g.diamonds || (i.price.gems ?? 0) > g.gems);
             const btn = on ? (
-              <button onClick={() => act({ op: "equip", kind: i.kind, id: "" })} className="rounded-full bg-gold px-3 py-1 text-[11.5px] font-black text-[#12031a]">
-                לבוש ✓
+              <button
+                onClick={() => act({ op: "equip", kind: i.kind, id: i.kind === "prop" ? i.id : "" })}
+                className="rounded-full bg-gold px-3 py-1 text-[11.5px] font-black text-[#12031a]"
+              >
+                {free ? "נבחר ✓" : "לבוש ✓"}
               </button>
             ) : has ? (
               <button onClick={() => act({ op: "equip", kind: i.kind, id: i.id })} className="rounded-full bg-white/15 px-3 py-1 text-[11.5px] font-black text-white hover:bg-white/25">
-                ללבוש
+                {free ? "לבחור" : "ללבוש"}
               </button>
+            ) : i.chest ? (
+              <span className="rounded-full px-3 py-1 text-[11px] font-black text-gold ring-1 ring-gold/40">רק בתיבת זהב</span>
             ) : ask === key ? (
               <button
                 onClick={() => act({ op: "buyItem", kind: i.kind, id: i.id }, `🛍️ ${i.name}: שלך`)}
@@ -842,8 +870,10 @@ function ShopPanel() {
               );
             return (
               <div key={key} className={`flex flex-col items-center gap-1.5 rounded-2xl p-3 ring-1 ${rare} ${on ? "ring-2 ring-gold" : ""}`}>
-                {i.kind === "frame" ? (
-                  <GameAvatar name={data.me.name} email={data.me.email} size={52} color={a.arena.color} frame={i.id} />
+                {i.kind === "avatar" || i.kind === "bg" || i.kind === "prop" ? (
+                  <AvatarArt look={preview(i)} size={64} />
+                ) : i.kind === "frame" ? (
+                  <GameAvatar name={data.me.name} email={data.me.email} size={52} color={a.arena.color} frame={i.id} art={g.look} />
                 ) : (
                   <img src={ART.badge(i.id)} alt="" width={58} height={58} className={has ? "" : "opacity-90"} />
                 )}
@@ -857,7 +887,7 @@ function ShopPanel() {
           })}
         </div>
       )}
-      <p className="text-[11px] text-white/40">קונים פעם אחת ונשאר לתמיד. תיבת זהב נותנת גם משפט שעוד אין לך.</p>
+      <p className="text-[11px] text-white/40">{sec === "avatar" ? "האווטאר והרקעים הבסיסיים בחינם, ואפשר להחליף מתי שרוצים." : sec === "prop" ? "אביזר אחד לכל מקום: חדש על הראש מחליף את מה שהיה שם." : "קונים פעם אחת ונשאר לתמיד. תיבת זהב נותנת גם משפטים ואביזרים אגדיים."}</p>
     </div>
   );
 }

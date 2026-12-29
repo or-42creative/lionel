@@ -5,6 +5,7 @@ import type { LionelTask } from "@/lib/lionel/types";
 import { occursOn, timeInTz } from "@/lib/lionel/dates";
 import { SnoozePicker } from "./SnoozePicker";
 import { dateTimeLabel, snoozeOptions, todayStr } from "@/lib/lionel/format";
+import { wontLabel } from "@/lib/lionel/views";
 import { useStore } from "./store";
 import { IBell } from "./icons";
 import { FollowUpDialog } from "./FollowUpDialog";
@@ -102,6 +103,8 @@ export function Reminders() {
           actions: [
             { action: "done", title: "בוצע ✓" },
             { action: "hour", title: "תזכיר לי עוד שעה" },
+            // רוב הדפדפנים מציגים רק שניים. מי שמציג שלושה מקבל גם את זה, ובשאר הוא בכרטיס שנפתח בלחיצה
+            { action: "wont", title: wontLabel(t) },
           ],
           data: { url: `/lionel?remind=${t.id}`, taskId: t.id },
         };
@@ -160,7 +163,7 @@ export function Reminders() {
 
 /** הכרטיס שקופץ כשמגיעה תזכורת: בוצע, או תזכיר לי שוב (בערב, מחר, ראשון בצהריים, בעוד שבוע, תאריך ושעה) */
 function RingCard({ ring, onDone, more }: { ring: Ring; onDone: () => void; more: number }) {
-  const { data, completeTask, updateTask, toast } = useStore();
+  const { data, completeTask, wontTask, updateTask, toast } = useStore();
   const [custom, setCustom] = useState(false);
   const [nextStep, setNextStep] = useState(false);
   const task = data.tasks.find((t) => t.id === ring.taskId);
@@ -175,7 +178,7 @@ function RingCard({ ring, onDone, more }: { ring: Ring; onDone: () => void; more
   const label = ring.why === AGAIN || ring.why === "תזכורת" ? ring.why : `תזכורת · ${ring.why}`;
   return (
     <div className="fixed inset-x-0 top-20 z-50 flex justify-center px-3">
-      <div className="anim-pop max-h-[calc(100dvh-6rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-(--la)/30 bg-surface p-4 shadow-2xl">
+      <div className="anim-pop max-h-[calc(100dvh-6rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-(--la)/30 bg-surface-solid p-4 shadow-2xl">
         <div className="mb-3 flex items-start gap-3">
           <span className="text-2xl">⏰</span>
           <div className="min-w-0 flex-1">
@@ -198,6 +201,9 @@ function RingCard({ ring, onDone, more }: { ring: Ring; onDone: () => void; more
           </button>
           <button className="rounded-xl border border-emerald-600 px-3 text-[13.5px] font-bold text-emerald-700 hover:bg-emerald-50" onClick={() => setNextStep(true)}>
             בוצע + המשך
+          </button>
+          <button className="rounded-xl border border-line px-3 text-[13.5px] font-bold text-fg-muted hover:bg-surface-2" onClick={() => (void wontTask(task), onDone())}>
+            {wontLabel(task)}
           </button>
         </div>
         <div className="mb-1.5 text-[12.5px] font-semibold text-fg-muted">תזכיר לי שוב</div>

@@ -349,7 +349,7 @@
   background: linear-gradient(180deg, rgb(255 255 255 / 0.07), rgb(255 255 255 / 0.03));
   border-color: var(--border);
   box-shadow: 0 0 0 1px rgb(196 120 255 / 0.08) inset, 0 18px 40px -24px rgb(124 92 255 / 0.7);
-  backdrop-filter: blur(6px);
+  /* בלי backdrop-filter: הוא הופך את הכרטיס למסגרת של כל מה שבתוכו ב-position: fixed, ותפריט המשימה נחבא בתוכו */
 }
 .game-chip-on {
   background: linear-gradient(90deg, #7c5cff, #ed1e79, #f5b400);

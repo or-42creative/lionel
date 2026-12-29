@@ -81,6 +81,27 @@ CREATE TABLE IF NOT EXISTS lionel_task_log (
   at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS lionel_task_log_task_idx ON lionel_task_log (task_id, id DESC);
+-- ליונל: היומן מחליף את ההערות. note: מה השתנה (נכתב לבד), body: מה שכתבו, pinned: נעוץ, tech: שינוי קטן, fields: אילו שדות
+ALTER TABLE lionel_task_log ADD COLUMN IF NOT EXISTS body text;
+ALTER TABLE lionel_task_log ADD COLUMN IF NOT EXISTS pinned boolean NOT NULL DEFAULT false;
+ALTER TABLE lionel_task_log ADD COLUMN IF NOT EXISTS tech boolean;
+ALTER TABLE lionel_task_log ADD COLUMN IF NOT EXISTS fields text;
+ALTER TABLE lionel_task_log ADD COLUMN IF NOT EXISTS edited_at timestamptz;
+ALTER TABLE lionel_task_log ADD COLUMN IF NOT EXISTS ref text;
+CREATE UNIQUE INDEX IF NOT EXISTS lionel_task_log_ref_idx ON lionel_task_log (task_id, ref) WHERE ref IS NOT NULL;
+-- ההערות שהיו: שורה נעוצה ביומן, מילה במילה. העמודה notes נשארת כגיבוי, ולא נקראת יותר
+INSERT INTO lionel_task_log (task_id, email, via, action, body, pinned, at, ref)
+  SELECT t.id, t.created_by, COALESCE(t.via, 'manual'), 'note', t.notes, true, t.created_at, 'notes' FROM lionel_tasks t WHERE t.notes IS NOT NULL AND btrim(t.notes) <> ''
+  ON CONFLICT DO NOTHING;
+-- מי מטפל: כמה שרוצים (me = האדם עצמו). NULL = פתוחה לכולם. של מי הבחירה: handler_email
+ALTER TABLE lionel_tasks ADD COLUMN IF NOT EXISTS handlers text[];
+UPDATE lionel_tasks SET handlers = ARRAY[handler] WHERE handler IS NOT NULL AND handlers IS NULL;
+-- ממתי מחכים לתשובה, ומשימת המשך של איזו משימה
+ALTER TABLE lionel_tasks ADD COLUMN IF NOT EXISTS waiting_since timestamptz;
+UPDATE lionel_tasks t SET waiting_since = (SELECT max(g.at) FROM lionel_task_log g WHERE g.task_id = t.id AND g.note LIKE '%מחכה ל%')
+  WHERE t.waiting_on IS NOT NULL AND t.waiting_since IS NULL;
+ALTER TABLE lionel_tasks ADD COLUMN IF NOT EXISTS continues_id text REFERENCES lionel_tasks(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS lionel_tasks_continues_idx ON lionel_tasks (continues_id) WHERE continues_id IS NOT NULL;
 
 -- ליונל: חיבור ל-Claude (MCP) עם OAuth. קודים ואסימונים נשמרים רק כגיבוב
 CREATE TABLE IF NOT EXISTS lionel_oauth_clients (
@@ -116,6 +137,9 @@ CREATE TABLE IF NOT EXISTS lionel_done_log (
   prev     jsonb
 );
 CREATE INDEX IF NOT EXISTS lionel_done_log_email_idx ON lionel_done_log (email, done_at DESC);
+-- "לא יקרה": המשימה (או המופע של היום) נסגרה בלי שבוצעה. נשארת ברשימה, ולא נספרת
+ALTER TABLE lionel_tasks    ADD COLUMN IF NOT EXISTS wont boolean NOT NULL DEFAULT false;
+ALTER TABLE lionel_done_log ADD COLUMN IF NOT EXISTS wont boolean NOT NULL DEFAULT false;
 
 -- ליונל: העברת משימה לחבר צוות. המשימה נשארת אצל השולח עד שהצד השני מאשר
 CREATE TABLE IF NOT EXISTS lionel_handoffs (
@@ -183,6 +207,10 @@ CREATE TABLE IF NOT EXISTS lionel_game_owned (
 ALTER TABLE lionel_game_profiles ADD COLUMN IF NOT EXISTS frame text;
 ALTER TABLE lionel_game_profiles ADD COLUMN IF NOT EXISTS badge text;
 ALTER TABLE lionel_game_profiles ADD COLUMN IF NOT EXISTS title text;
+-- ליונל גיימינג: האווטאר. props = אביזרים לבושים, מופרדים בפסיק (אחד לכל מקום)
+ALTER TABLE lionel_game_profiles ADD COLUMN IF NOT EXISTS avatar text;
+ALTER TABLE lionel_game_profiles ADD COLUMN IF NOT EXISTS bg text;
+ALTER TABLE lionel_game_profiles ADD COLUMN IF NOT EXISTS props text;
 
 -- ליונל גיימינג: התיק. שיקויים והקפאות רצף שיצאו מתיבות. used_at = נוצל (שיקוי: נשתה, הקפאה: הצילה את used_for)
 CREATE TABLE IF NOT EXISTS lionel_game_items (

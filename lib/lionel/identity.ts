@@ -208,3 +208,13 @@ export async function setOrgDomain(email: string, domain: string | null) {
     await q(`INSERT INTO lionel_org_domains (domain, org_id, auto_join) VALUES ($1, $2, true)`, [d, org.id]);
   }
 }
+
+/** תמונות הפרופיל של אנשי הארגון שלי: מהתחברות עם גוגל. מי שאין לו תמונה מקבל ראשי תיבות */
+export async function orgPhotos(email: string, myImage: string | null): Promise<Record<string, string>> {
+  const rows = await q<{ email: string; image: string }>(`SELECT email, image FROM lionel_users WHERE email = ANY($1) AND image LIKE 'https://%'`, [
+    await orgEmails(email),
+  ]);
+  const out = Object.fromEntries(rows.map((r) => [r.email.toLowerCase(), r.image]));
+  if (myImage?.startsWith("https://")) out[email.toLowerCase()] = myImage;
+  return out;
+}

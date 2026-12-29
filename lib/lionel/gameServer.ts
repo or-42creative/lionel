@@ -22,6 +22,8 @@ import {
   type LookKind,
   type Loot,
   TITLES,
+  PROPS,
+  isFree,
   lookItem,
   evaluate,
   jlm,
@@ -114,12 +116,28 @@ async function liveCounts(email: string, today: string) {
   return { openToday: r?.open_today ?? 0, overdue: r?.overdue ?? 0 };
 }
 
+type LookRow = { frame: string | null; badge: string | null; title: string | null; avatar: string | null; bg: string | null; props: string | null };
+const splitProps = (v: string | null | undefined) => (v ? v.split(",").filter(Boolean) : []);
+export function lookOf(r: Partial<LookRow> | undefined | null): Look {
+  return { frame: r?.frame ?? null, badge: r?.badge ?? null, title: r?.title ?? null, avatar: r?.avatar ?? null, bg: r?.bg ?? null, props: splitProps(r?.props) };
+}
+
+/** האווטארים של מי שבגיימינג, לתצוגה בכל ליונל (רק מי שבחר אווטאר) */
+export async function avatarLooks(emails: string[]): Promise<Record<string, Look>> {
+  if (!emails.length) return {};
+  const rows = await q<{ email: string } & LookRow>(
+    `SELECT email, frame, badge, title, avatar, bg, props FROM lionel_game_profiles WHERE enabled AND avatar IS NOT NULL AND lower(email) = ANY($1)`,
+    [emails.map((e) => e.toLowerCase())],
+  );
+  return Object.fromEntries(rows.map((r) => [r.email.toLowerCase(), lookOf(r)]));
+}
+
 /**
  * המצב המלא לתצוגה. אתגר שהושלם מקבל את הפרס שלו כאן (פעם אחת, לפי מפתח ייחודי),
  * ולכן גם אתגר "חי" כמו "יום נקי" נספר ברגע שרואים אותו.
  */
 export async function gameState(email: string): Promise<GameState & { justDone: ChallengeState[] }> {
-  const [p] = await q<{ enabled: boolean } & Look>(`SELECT enabled, frame, badge, title FROM lionel_game_profiles WHERE email = $1`, [email]);
+  const [p] = await q<{ enabled: boolean } & LookRow>(`SELECT enabled, frame, badge, title, avatar, bg, props FROM lionel_game_profiles WHERE email = $1`, [email]);
   // מי שלא בגיימינג: רק הדגל, בלי שאילתות נוספות בכל סנכרון
   if (!p?.enabled) return { enabled: false, xp: 0, diamonds: 0, gems: 0, streak: 0, today: 0, daily: [], weekly: [], justDone: [] };
   const now = new Date().toISOString();
@@ -157,7 +175,7 @@ export async function gameState(email: string): Promise<GameState & { justDone: 
     ...t,
     streak: await streakFor(email, new Set(days.map((x) => String(x.d).slice(0, 10))), today, bag),
     bag,
-    look: { frame: p.frame ?? null, badge: p.badge ?? null, title: p.title ?? null },
+    look: lookOf(p),
     today: events.filter((e) => !e.junk && jlm(e.at).date === today).length,
     daily,
     weekly,
@@ -239,6 +257,12 @@ export async function openChest(email: string): Promise<{ loot: Loot; bag: Bag }
   const [o] = await q<{ n: number }>(`SELECT count(*)::int AS n FROM lionel_game_ledger WHERE email = $1 AND kind = 'chest'`, [email]);
   const n = (o?.n ?? 0) + 1;
   const loot = rollChest(n % GOLD_EVERY === 0);
+  // תיבת זהב: פעם בשלוש בערך, אביזר אגדי שיוצא רק מתיבות (כתר, הילה), אם עוד אין לך
+  if (loot.gold && Math.random() < 0.34) {
+    const have = new Set((await q<{ item_id: string }>(`SELECT item_id FROM lionel_game_owned WHERE email = $1 AND kind = 'prop'`, [email])).map((r) => r.item_id));
+    const pool = PROPS.filter((x) => x.chest && !have.has(x.id));
+    if (pool.length) loot.prop = pool[Math.floor(Math.random() * pool.length)].id;
+  }
   // תיבת זהב: גם משפט שעוד אין לך (אם נשאר כזה)
   if (loot.gold) {
     const owned = new Set((await q<{ item_id: string }>(`SELECT item_id FROM lionel_game_owned WHERE email = $1 AND kind = 'title'`, [email])).map((r) => r.item_id));
@@ -252,6 +276,8 @@ export async function openChest(email: string): Promise<{ loot: Loot; bag: Bag }
   );
   if (!ins.length) throw new LionelError(400, "התיבה כבר נפתחה");
   for (const item of loot.items) await q(`INSERT INTO lionel_game_items (email, item, source) VALUES ($1, $2, $3)`, [email, item, `chest:${n}`]);
+  if (loot.prop)
+    await q(`INSERT INTO lionel_game_owned (email, kind, item_id, source) VALUES ($1, 'prop', $2, $3) ON CONFLICT DO NOTHING`, [email, loot.prop, `chest:${n}`]);
   if (loot.title)
     await q(`INSERT INTO lionel_game_owned (email, kind, item_id, source) VALUES ($1, 'title', $2, $3) ON CONFLICT DO NOTHING`, [email, loot.title, `chest:${n}`]);
   return { loot, bag: await bagOf(email) };
@@ -284,6 +310,8 @@ export async function ownedOf(email: string): Promise<Owned> {
 export async function buyItem(email: string, kind: LookKind, id: string) {
   const item = lookItem(kind, id);
   if (!item) throw new LionelError(400, "אין פריט כזה");
+  if (item.chest) throw new LionelError(400, "את זה משיגים רק בתיבת זהב");
+  if (isFree(item)) return equip(email, kind, id).then(async () => ({ owned: await ownedOf(email) }));
   const [has] = await q(`SELECT 1 FROM lionel_game_owned WHERE email = $1 AND kind = $2 AND item_id = $3`, [email, kind, id]);
   if (has) throw new LionelError(400, "כבר יש לך את זה");
   const t = await totals(email);
@@ -304,10 +332,21 @@ export async function buyItem(email: string, kind: LookKind, id: string) {
 
 /** לבישה (או הסרה, עם null). רק מה שיש לך */
 export async function equip(email: string, kind: LookKind, id: string | null) {
-  if (!["frame", "badge", "title"].includes(kind)) throw new LionelError(400, "סוג לא מוכר");
-  if (id) {
+  if (!["frame", "badge", "title", "avatar", "bg", "prop"].includes(kind)) throw new LionelError(400, "סוג לא מוכר");
+  const item = id ? lookItem(kind, id) : null;
+  if (id && !item) throw new LionelError(400, "אין פריט כזה");
+  if (item && !isFree(item)) {
     const [has] = await q(`SELECT 1 FROM lionel_game_owned WHERE email = $1 AND kind = $2 AND item_id = $3`, [email, kind, id]);
     if (!has) throw new LionelError(400, "עוד אין לך את זה");
+  }
+  if (kind === "prop") {
+    // אביזר: לובשים או מורידים. אחד לכל מקום, ולכן חדש מחליף את מי שיושב באותו מקום
+    if (!item) throw new LionelError(400, "חסר אביזר");
+    const [p] = await q<{ props: string | null }>(`SELECT props FROM lionel_game_profiles WHERE email = $1`, [email]);
+    const cur = splitProps(p?.props);
+    const next = cur.includes(item.id) ? cur.filter((x) => x !== item.id) : [...cur.filter((x) => lookItem("prop", x)?.slot !== item.slot), item.id];
+    await q(`UPDATE lionel_game_profiles SET props = $2, updated_at = now() WHERE email = $1`, [email, next.join(",") || null]);
+    return { ok: true };
   }
   await q(`UPDATE lionel_game_profiles SET ${kind} = $2, updated_at = now() WHERE email = $1`, [email, id]);
   return { ok: true };
@@ -331,12 +370,12 @@ export type GameProfile = {
 /** scope: מי בטבלה (האנשים בארגון שלי). בלי ארגון: רק אני */
 export async function gameBoard(email: string, namesFor: (e: string[]) => Promise<Map<string, string | null>>, scope: string[] = [email]) {
   const week = weekStart(jlm(new Date()).date);
-  const rows = await q<{ email: string; week: number; total: number } & Look>(
-    `SELECT p.email, p.frame, p.badge, p.title,
+  const rows = await q<{ email: string; week: number; total: number } & LookRow>(
+    `SELECT p.email, p.frame, p.badge, p.title, p.avatar, p.bg, p.props,
             COALESCE(SUM(l.xp) FILTER (WHERE (l.created_at AT TIME ZONE 'Asia/Jerusalem')::date >= $1::date), 0)::int AS week,
             COALESCE(SUM(l.xp), 0)::int AS total
      FROM lionel_game_profiles p LEFT JOIN lionel_game_ledger l ON l.email = p.email
-     WHERE p.enabled AND p.email = ANY($2) GROUP BY p.email, p.frame, p.badge, p.title ORDER BY week DESC, total DESC LIMIT 100`,
+     WHERE p.enabled AND p.email = ANY($2) GROUP BY p.email, p.frame, p.badge, p.title, p.avatar, p.bg, p.props ORDER BY week DESC, total DESC LIMIT 100`,
     [week, scope],
   );
   const names = await namesFor(rows.map((r) => r.email.toLowerCase()));
@@ -346,9 +385,7 @@ export async function gameBoard(email: string, namesFor: (e: string[]) => Promis
     week: r.week,
     total: r.total,
     me: r.email === email,
-    frame: r.frame ?? null,
-    badge: r.badge ?? null,
-    title: r.title ?? null,
+    ...lookOf(r),
   }));
 
   const [st] = await q<{ done: number; challenges: number; crits: number; week_xp: number; since: string | null }>(
